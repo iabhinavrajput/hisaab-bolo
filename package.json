@@ -1,0 +1,26 @@
+{
+  "name": "hisaab-bolo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Voice-first wage and attendance khata for thekedars and daily-wage workers",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k \"vite\" \"node --watch server/index.js\"",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "test": "node --test tests/parser.test.js tests/api.test.js"
+  },
+  "dependencies": {
+    "express": "^5.3.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.3.0",
+    "concurrently": "^10.0.7",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vite": "^8.4.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

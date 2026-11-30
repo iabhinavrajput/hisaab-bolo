@@ -1,0 +1,18 @@
+services:
+  app:
+    build: .
+    image: hisaab-bolo:latest
+    ports:
+      - "3000:3000"
+    environment:
+      - PORT=3000
+      # Optional. The app works fully without these (built-in Hindi parser).
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+    volumes:
+      - hisaab-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  hisaab-data:

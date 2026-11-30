@@ -1,0 +1,9 @@
+{
+  "name": "Hisaab Bolo",
+  "short_name": "Hisaab Bolo",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fbf7f2",
+  "theme_color": "#b4532a",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
