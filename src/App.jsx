@@ -138,7 +138,7 @@ export default function App() {
       continuous: opts.continuous ?? true,
       onFinal: handler,
       onError: (code) => {
-        const m = { 'not-allowed': t.micBlocked, 'service-not-allowed': t.micBlocked, unsupported: t.noSpeechApi, network: t.sttNetwork, noisy: t.noisy, 'no-speech': t.noSpeech, 'audio-capture': t.micBlocked }[code] || t.noSpeech;
+        const m = { 'not-allowed': t.micBlocked, 'service-not-allowed': t.micBlocked, unsupported: t.noSpeechApi, network: t.sttNetwork, noisy: t.noisy, 'no-speech': t.noSpeech, 'audio-capture': t.micInUse, busy: t.micBusy, 'language-not-supported': t.noSpeechApi }[code] || t.noSpeech;
         toast(m);
         if (code === 'noisy' || code === 'no-speech') speak(m, lang === 'en' ? 'en-IN' : 'hi-IN');
       },

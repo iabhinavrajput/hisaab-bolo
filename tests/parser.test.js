@@ -251,3 +251,14 @@ test('a new name is added only after its daily wage is said', async () => {
   assert.equal(q.text, 'गोपाल की रोज़ की मज़दूरी कितनी है?');
   for (const [said, rate] of [['छह सौ', 600], ['600 रुपए रोज़', 600], ['साढ़े पांच सौ', 550], ['haan 700 roz', 700]]) assert.equal(parseAmount(said), rate, said);
 });
+
+test('voice: Android repeats of the same sentence are joined, not doubled', async () => {
+  globalThis.window = undefined;
+  const { addFinal } = await import('../src/lib/voice.js');
+  let f = [];
+  for (const t of ['गोपाल', 'गोपाल आया', 'गोपाल आया']) f = addFinal(f, t);
+  assert.deepEqual(f, ['गोपाल आया']);
+  f = addFinal(addFinal([], 'आज गोपाल आया'), 'सुरेश को 500 एडवांस');
+  assert.deepEqual(f, ['आज गोपाल आया', 'सुरेश को 500 एडवांस']);
+  assert.deepEqual(addFinal(['हां'], '  '), ['हां']);
+});

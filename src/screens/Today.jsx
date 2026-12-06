@@ -41,11 +41,7 @@ export default function Today({ ctx }) {
 
   // ---- main voice handler ----------------------------------------------------
   async function onSpeech(text, meta = {}) {
-    if (meta.confidence !== null && meta.confidence !== undefined && meta.confidence < 0.4) {
-      setLowConf({ text, meta });
-      say(t.noisy);
-      return;
-    }
+    // A low "confidence" is not a reason to drop it: everything is read back before saving.
     setLowConf(null);
     if (cmdRef.current) {
       if (isYes(text)) return runCmd();
@@ -281,7 +277,7 @@ export default function Today({ ctx }) {
             </div>
           </section>
           {!workers.length && <div className="question"><p>{t.start.empty}</p></div>}
-          <MicButton voice={voice} t={t} label={t.micIdle} hint={t.micHint} onStart={startListening} onText={(x) => onSpeech(x)} disabled={busy} />
+          <MicButton voice={voice} t={t} label={t.micIdle} hint={t.micHint} onStart={startListening} onText={(x) => onSpeech(x)} busy={busy} />
           {lowConf && <LowConf t={t} lowConf={lowConf} onUse={() => { const x = lowConf.text; setLowConf(null); onSpeech(x, {}); }} onRetry={() => { setLowConf(null); startListening(); }} />}
           <section className="examples">
             <h3>{t.examplesTitle}</h3>
@@ -301,7 +297,7 @@ export default function Today({ ctx }) {
             <label>{t.phone}<input inputMode="numeric" value={addDraft.phone} onChange={(e) => setAddDraft({ ...addDraft, phone: e.target.value.replace(/\D/g, '').slice(0, 10) })} /></label>
             <label>{t.language}<select value={addDraft.language} onChange={(e) => setAddDraft({ ...addDraft, language: e.target.value })}>{Object.entries(t.langs).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
           </div>
-          <MicButton voice={voice} t={t} size="small" label={t.replyMic} onStart={() => listen(onSpeech, { continuous: false })} onText={(x) => onSpeech(x)} />
+          <MicButton voice={voice} t={t} size="small" label={t.replyMic} onStart={() => listen(onSpeech, { continuous: false })} onText={(x) => onSpeech(x)} busy={busy} />
           <div className="row">
             <button className="btn primary big" onClick={() => doAddWorker(addDraft)}>✓ {t.add}</button>
             <button className="btn ghost" onClick={() => setAddDraft(null)}>{t.cancel}</button>
@@ -368,7 +364,7 @@ export default function Today({ ctx }) {
           </div>
 
           <p className="hint">{t.yesNoHint}</p>
-          <MicButton voice={voice} t={t} size="small" label={t.replyMic} onStart={() => listen(onSpeech, { continuous: false })} onText={(x) => onSpeech(x)} />
+          <MicButton voice={voice} t={t} size="small" label={t.replyMic} onStart={() => listen(onSpeech, { continuous: false })} onText={(x) => onSpeech(x)} busy={busy} />
           <div className="row">
             <button className="btn primary big" disabled={busy || questions.length > 0} onClick={() => doSave(parse)}>
               ✓ {parse.warnings.some((x) => x.code === 'big_advance') ? t.saveAnyway : t.save}

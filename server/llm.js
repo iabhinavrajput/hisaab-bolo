@@ -33,7 +33,7 @@ export async function llmParse(text, workers) {
         { role: 'user', content: JSON.stringify({ workers: workers.map((w) => ({ id: w.id, name: w.name, nameHi: w.nameHi })), speech: text }) },
       ],
     }),
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(6000), // a slow answer is worse than the built-in parser
   });
   if (!res.ok) {
     // Log the provider's reason (for example "API key not valid"). It never contains the key.
