@@ -107,6 +107,19 @@ app.post('/api/workers/:id/link', async (req, res) => {
 
 app.get('/api/state', (req, res) => res.json(state(load(req.book), req)));
 
+// TEMPORARY: where does the internet think this server is? (to debug the Gemini
+// "User location is not supported" error on Render). Shows country, city and network
+// from two lookup services; never the IP address itself. Remove after use.
+app.get('/api/debug/where', async (_req, res) => {
+  const look = async (url, pick) => {
+    try { const r = await fetch(url, { signal: AbortSignal.timeout(8000) }); return pick(await r.json()); } catch (e) { return { error: e.message }; }
+  };
+  res.json({
+    ipinfo: await look('https://ipinfo.io/json', (j) => ({ country: j.country, region: j.region, city: j.city, network: j.org })),
+    ipapi: await look('https://ipapi.co/json/', (j) => ({ country: j.country_code, region: j.region, city: j.city, network: j.org })),
+  });
+});
+
 // Realtime: open this and get an event whenever this khata changes.
 app.get('/api/events', (req, res) => subscribe(req, res));
 
