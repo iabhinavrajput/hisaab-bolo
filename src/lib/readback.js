@@ -17,7 +17,10 @@ export function questionsFor(parse, workers, t, lang) {
     });
   }
   for (const u of parse.unknown) {
-    qs.push({ type: 'unknown', key: u.key, name: u.name, heard: u.heard, text: t.notInList(lang === 'en' ? u.name : u.heard) });
+    const n = lang === 'en' ? u.name : u.heard;
+    qs.push(u.askRate
+      ? { type: 'newRate', key: u.key, name: u.name, heard: u.heard, text: t.newRate(n) }
+      : { type: 'unknown', key: u.key, name: u.name, heard: u.heard, text: t.notInList(n) });
   }
   for (const key of parse.order) {
     const it = parse.items[key];

@@ -96,8 +96,10 @@ export function load(book = 'demo') {
   if (cache.has(book)) return cache.get(book);
   if (usePg) {
     if (isKhata(book)) return emptyBook(book); // written only when something is saved
+    // The demo is made in memory; it is written only if someone changes it,
+    // so just opening or asking never adds sample data to the database.
     const db = seed();
-    save(db).catch((e) => console.error('demo save failed', e));
+    cache.set(book, db);
     return db;
   }
   let db;
@@ -108,8 +110,7 @@ export function load(book = 'demo') {
       if (e.code !== 'ENOENT') throw e; // never replace a real khata we could not read
       return emptyBook(book); // written only when something is saved
     }
-    db = seed();
-    save(db);
+    db = seed(); // in memory only, written on the first change (see above)
   }
   cache.set(book, db);
   return db;

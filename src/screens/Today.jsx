@@ -130,9 +130,14 @@ export default function Today({ ctx }) {
       if (!pick) return askAndListen(q.text);
       next = resolvePlaceholder(p, q.key, pick.id);
     } else if (q?.type === 'unknown') {
-      if (isYes(text)) return addUnknown(q);
+      if (isYes(text)) return confirmUnknown(q, text);
       if (isNo(text)) next = dropPlaceholder(p, q.key);
       else return askAndListen(q.text);
+    } else if (q?.type === 'newRate') {
+      const rate = parseAmount(text);
+      if (validRate(rate)) return addUnknown(q, rate);
+      if (isNo(text)) next = dropPlaceholder(p, q.key);
+      else return askAndListen(rate ? t.rateRange : q.text);
     } else if (q?.type === 'amount') {
       const amt = parseAmount(text);
       if (!amt) return askAndListen(q.text);
@@ -160,12 +165,24 @@ export default function Today({ ctx }) {
   }
 
   // ---- actions -----------------------------------------------------------------
-  async function addUnknown(q) {
-    const rates = workers.map((w) => w.rate).sort((a, b) => a - b);
-    const rate = rates[Math.floor(rates.length / 2)] || 500;
+  // "Haan" to a new name: someone who left and came back keeps his account;
+  // anyone else is added only after the thekedar says the daily wage. Never a guess.
+  const validRate = (r) => r >= 50 && r <= 10000;
+  const formerWorker = (q) => db.workers.find((w) => w.inactive && soundsLike(w.name.split(' ')[0], q.name));
+  function confirmUnknown(q, text = '') {
+    if (formerWorker(q)) return addUnknown(q);
+    const said = parseAmount(text); // "haan, 600 roz"
+    if (validRate(said)) return addUnknown(q, said);
+    const n = structuredClone(parseRef.current);
+    const u = n.unknown.find((x) => x.key === q.key);
+    if (u) u.askRate = true;
+    setParse(n);
+    return askAndListen(promptFor(n));
+  }
+
+  async function addUnknown(q, rate) {
     try {
-      // someone who left earlier has come back: keep the old account
-      const old = db.workers.find((w) => w.inactive && soundsLike(w.name.split(' ')[0], q.name));
+      const old = formerWorker(q);
       if (old) {
         const back = await api('PATCH', `/api/workers/${old.id}`, { inactive: false });
         setDb(back.state);
@@ -173,11 +190,12 @@ export default function Today({ ctx }) {
         setParse(n);
         return askAndListen(promptFor(n));
       }
+      if (!validRate(rate)) return askAndListen(t.newRate(lang === 'en' ? q.name : q.heard));
       const r = await api('POST', '/api/workers', { name: q.name, nameHi: /[ऀ-ॿ]/.test(q.heard) ? q.heard : '', rate });
       setDb(r.state);
       const next = resolvePlaceholder(parseRef.current, q.key, r.worker.id);
       setParse(next);
-      toast(lang === 'en' ? `${q.name} added at ${formatINR(rate)}/day. You can change it in Workers.` : `${q.heard} को ${formatINR(rate)} रोज़ पर जोड़ा। मज़दूर टैब में बदल सकते हैं।`);
+      toast(t.addedAt(lang === 'en' ? q.name : q.heard, formatINR(rate)));
       askAndListen(promptFor(next));
     } catch (e) { toast(e.message); }
   }
@@ -303,7 +321,8 @@ export default function Today({ ctx }) {
             <div className="question">
               <p>{questions[0].text}</p>
               {questions[0].type === 'ambiguous' && <div className="row wrap">{questions[0].options.map((o) => <button key={o.id} className="btn primary" onClick={() => { const n = resolvePlaceholder(parse, questions[0].key, o.id); setParse(n); askAndListen(promptFor(n)); }}>{o.label}</button>)}</div>}
-              {questions[0].type === 'unknown' && <div className="row"><button className="btn primary" onClick={() => addUnknown(questions[0])}>{t.addThem}</button><button className="btn ghost" onClick={() => { const n = dropPlaceholder(parse, questions[0].key); setParse(n); askAndListen(promptFor(n)); }}>{t.skip}</button></div>}
+              {questions[0].type === 'unknown' && <div className="row"><button className="btn primary" onClick={() => confirmUnknown(questions[0])}>{t.addThem}</button><button className="btn ghost" onClick={() => { const n = dropPlaceholder(parse, questions[0].key); setParse(n); askAndListen(promptFor(n)); }}>{t.skip}</button></div>}
+              {questions[0].type === 'newRate' && <div className="row wrap"><AmountInput onDone={(v) => (validRate(v) ? addUnknown(questions[0], v) : toast(t.rateRange))} /><button className="btn ghost" onClick={() => { const n = dropPlaceholder(parse, questions[0].key); setParse(n); askAndListen(promptFor(n)); }}>{t.skip}</button></div>}
               {questions[0].type === 'amount' && <AmountInput onDone={(v) => { const n = structuredClone(parse); n.items[questions[0].key][questions[0].moneyType] = v; n.items[questions[0].key].needsAmount = null; setParse(n); askAndListen(promptFor(n)); }} />}
             </div>
           )}

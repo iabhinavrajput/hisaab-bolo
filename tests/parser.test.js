@@ -239,3 +239,15 @@ test('worker complaint that is unclear is asked about', () => {
   assert.equal(talk('मुझे शिकायत करनी है', 'रहने दो').intent, 'cancelled');
   assert.equal(talk('मैं आया था', 'मेरा कितना बाकी है').intent, 'balance');
 });
+
+test('a new name is added only after its daily wage is said', async () => {
+  const { questionsFor } = await import('../src/lib/readback.js');
+  const { STR } = await import('../src/lib/i18n.js');
+  const p = parseDaily('आज गोपाल आया', [], { today: '2026-12-06' });
+  assert.equal(questionsFor(p, [], STR.hi, 'hi')[0].type, 'unknown');
+  p.unknown[0].askRate = true;
+  const q = questionsFor(p, [], STR.hi, 'hi')[0];
+  assert.equal(q.type, 'newRate');
+  assert.equal(q.text, 'गोपाल की रोज़ की मज़दूरी कितनी है?');
+  for (const [said, rate] of [['छह सौ', 600], ['600 रुपए रोज़', 600], ['साढ़े पांच सौ', 550], ['haan 700 roz', 700]]) assert.equal(parseAmount(said), rate, said);
+});

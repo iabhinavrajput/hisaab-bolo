@@ -270,3 +270,19 @@ test('realtime: open screens hear about changes, a worker link only for his khat
   assert.ok(onW.got.join('').includes('event: change'), 'the worker hears it');
   for (const l of [onA, onB, onW]) l.close();
 });
+
+test('reading the demo never writes sample data', async () => {
+  const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'hb-demo-'));
+  const { execFileSync } = await import('node:child_process');
+  // a separate process with an empty data folder: ask the demo, then look for files
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    process.env.DATA_DIR = ${JSON.stringify(fresh)};
+    const { app } = await import(${JSON.stringify(new URL('../server/index.js', import.meta.url).href)});
+    const s = app.listen(0);
+    const b = 'http://127.0.0.1:' + s.address().port;
+    await fetch(b + '/api/state');
+    await fetch(b + '/api/parse', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"text":"x"}' });
+    s.close();
+  `], { env: { ...process.env, DATABASE_URL: '', OPENAI_API_KEY: '' } });
+  assert.deepEqual(fs.readdirSync(fresh), []);
+});
