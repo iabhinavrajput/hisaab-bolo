@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { usePg, connect, q, serial } from './pg.js';
 import { addDays, weekStart, todayISO, balance } from '../src/lib/ledger.js';
 
 const DATA_DIR = process.env.DATA_DIR || path.resolve('data');
@@ -70,8 +71,35 @@ const fileOf = (book) => (isKhata(book) ? path.join(DATA_DIR, 'khata', `${book}.
 
 export const emptyBook = (book) => ({ version: 1, book, workers: [], attendance: [], money: [], batches: [], disputes: [], messages: [], settings: { autoMessages: true } });
 
+// With Postgres every khata is read into memory at start (one row each), so reads stay
+// instant; every change is written to Postgres before the API answers.
+export async function initStore() {
+  if (!usePg) return;
+  await connect();
+  const { rows } = await q('select book, data from khatas');
+  for (const r of rows) cache.set(r.book, r.data);
+  if (rows.length) return;
+  // First start on Postgres: bring in the khatas from the JSON files, if any.
+  const files = [FILE, ...(fs.existsSync(path.join(DATA_DIR, 'khata')) ? fs.readdirSync(path.join(DATA_DIR, 'khata')).filter((f) => /^k_[0-9a-f]{16}\.json$/.test(f)).map((f) => path.join(DATA_DIR, 'khata', f)) : [])];
+  let n = 0;
+  for (const f of files) {
+    if (!fs.existsSync(f)) continue;
+    const db = JSON.parse(fs.readFileSync(f, 'utf8'));
+    db.book = db.book || (f === FILE ? 'demo' : path.basename(f, '.json'));
+    await save(db);
+    n++;
+  }
+  if (n) console.log(`Moved ${n} khata file(s) into Postgres`);
+}
+
 export function load(book = 'demo') {
   if (cache.has(book)) return cache.get(book);
+  if (usePg) {
+    if (isKhata(book)) return emptyBook(book); // written only when something is saved
+    const db = seed();
+    save(db).catch((e) => console.error('demo save failed', e));
+    return db;
+  }
   let db;
   try {
     db = JSON.parse(fs.readFileSync(fileOf(book), 'utf8'));
@@ -87,18 +115,32 @@ export function load(book = 'demo') {
   return db;
 }
 
+// Told after every save (realtime updates, see live.js).
+let onSaved = () => {};
+export const whenSaved = (fn) => { onSaved = fn; };
+
 export function save(db) {
   const book = db.book || 'demo';
+  db.book = book;
+  cache.set(book, db);
+  if (usePg) {
+    // the latest copy is written at the moment the write runs
+    return serial(() => q('insert into khatas (book, data, updated_at) values ($1, $2, now()) on conflict (book) do update set data = excluded.data, updated_at = now()', [book, JSON.stringify(cache.get(book))])).then((r) => { onSaved(book); return r; });
+  }
   const file = fileOf(book);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file + '.tmp', JSON.stringify(db, null, 1));
   fs.renameSync(file + '.tmp', file);
-  cache.set(book, db);
+  onSaved(book);
+  return Promise.resolve();
 }
 
+// Does this khata exist (saved at least once)?
+export const exists = (book) => cache.has(book) || (!usePg && fs.existsSync(fileOf(book)));
+
 // Restores the demo khata only.
-export function reset(today) {
+export async function reset(today) {
   const db = seed(today);
-  save(db);
+  await save(db);
   return db;
 }

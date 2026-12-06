@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { weekSummary, formatINR, balance, yearDays, attendanceOn } from '../lib/ledger.js';
 import { api } from '../lib/api.js';
+import { waLink } from './Messages.jsx';
 
 export default function Workers({ ctx }) {
   const { db, t, lang, today, setDb, toast, goTab } = ctx;
@@ -71,6 +72,10 @@ function AddForm({ t, toast, setDb, onDone }) {
 function Detail({ ctx, w, onCert }) {
   const { db, t, today, setDb, toast } = ctx;
   const [rate, setRate] = useState(w.rate);
+  const [link, setLink] = useState('');
+  const makeLink = async () => {
+    try { const r = await api('POST', `/api/workers/${w.id}/link`); setLink(`${window.location.origin}/w/${r.token}`); } catch (e) { toast(e.message); }
+  };
   const month = today.slice(0, 7);
   const first = new Date(month + '-01T12:00:00');
   const daysInMonth = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
@@ -97,6 +102,11 @@ function Detail({ ctx, w, onCert }) {
         <label className="inline">{t.rate} ₹<input inputMode="numeric" value={rate} onChange={(e) => setRate(e.target.value.replace(/\D/g, ''))} onBlur={() => Number(rate) !== w.rate && saveField({ rate: Number(rate) })} /></label>
         <label className="inline">{t.language}<select value={w.language} onChange={(e) => saveField({ language: e.target.value })}>{Object.entries(t.langs).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
         <span className="muted-text">{t.phone}: {w.phone || '—'}</span>
+      </div>
+      <div className="row wrap">
+        {!link && <button className="btn small" onClick={makeLink}>🔗 {t.login.makeLink}</button>}
+        {link && <a className="btn small primary" href={waLink(w.phone, t.login.linkText(w.nameHi || w.name, link))} target="_blank" rel="noreferrer">WhatsApp</a>}
+        {link && <input className="linkbox" readOnly value={link} onFocus={(e) => e.target.select()} />}
       </div>
       {money.length > 0 && (
         <ul className="mini">

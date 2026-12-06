@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { STR } from './lib/i18n.js';
 import { useVoice, speak, stopSpeaking } from './lib/voice.js';
-import { api, setBook, ownKhata, flushQueue, queuedCount } from './lib/api.js';
+import { api, setBook, ownKhata, flushQueue, queuedCount, getAuth, setAuth, setWorkerLink, liveUpdates } from './lib/api.js';
 import { todayISO } from './lib/ledger.js';
 import Start from './screens/Start.jsx';
+import Login from './screens/Login.jsx';
 import Today from './screens/Today.jsx';
 import Workers from './screens/Workers.jsx';
 import Settle from './screens/Settle.jsx';
@@ -21,14 +22,21 @@ const TABS = [
   ['today', '🎤'], ['workers', '👷'], ['settle', '₹'], ['messages', '💬'], ['disputes', '⚑'],
 ];
 
+// A worker opens /w/<token> from WhatsApp: only his own hisaab, nothing else.
+const LINK = (window.location.pathname.match(/^\/w\/([0-9a-f]{24})$/) || [])[1] || null;
+if (LINK) setWorkerLink(LINK);
+
 export default function App() {
   const [db, setDb] = useState(null);
-  const [mode, setMode] = useState(store.get('hb_mode', null)); // null = start screen
+  const saved = store.get('hb_mode', null);
+  const showDemo = new URLSearchParams(window.location.search).has('demo');
+  const [mode, setMode] = useState(LINK ? 'link' : saved === 'demo' && !showDemo ? null : saved); // null = start screen
+  const [authed, setAuthed] = useState(Boolean(getAuth()));
   const modeRef = useRef(mode);
   const [err, setErr] = useState('');
   const [lang, setLangState] = useState(store.get('hb_lang', 'hi'));
   const [inDemo, setInDemo] = useState(true);
-  const [tab, setTab] = useState(mode === 'worker' ? 'phone' : 'today');
+  const [tab, setTab] = useState(mode === 'worker' || mode === 'link' ? 'phone' : 'today');
   const [pending, setPending] = useState(null);
   const [toastMsg, setToastMsg] = useState('');
   const [autoListen, setAutoListenState] = useState(store.get('hb_autolisten', true));
@@ -45,19 +53,55 @@ export default function App() {
   // A thekedar opens their own khata; a worker too, or the demo while it has no workers.
   const load = useCallback(async () => {
     const m = modeRef.current;
-    if (!m) return;
+    if (!m || m === 'worker' || (m === 'boss' && !getAuth())) return;
     try {
-      setBook(m === 'demo' ? 'demo' : ownKhata());
-      let s = await api('GET', '/api/state');
-      let demo = m === 'demo';
-      if (m === 'worker' && !s.workers.length) { demo = true; s = await api('GET', '/api/state', null, 'demo'); }
+      const demo = m === 'demo';
+      setBook(demo ? 'demo' : ownKhata());
+      const s = await api('GET', '/api/state');
       if (modeRef.current !== m) return; // went back while loading
       if (demo) setBook('demo');
       setInDemo(demo);
       setDb(s);
-    } catch (e) { if (modeRef.current === m) setErr(e.message); }
+    } catch (e) {
+      if (e.status === 401 && m === 'boss') { setAuth(null); setAuthed(false); return; }
+      if (modeRef.current === m) setErr(e.message);
+    }
   }, []);
-  useEffect(() => { load(); }, [load, mode]);
+  useEffect(() => { load(); }, [load, mode, authed]);
+  // Realtime: when this khata changes on another phone, fetch it again and say what is new.
+  const [live, setLive] = useState(false);
+  const dbRef = useRef(null);
+  dbRef.current = db;
+  const ready = Boolean(db);
+  useEffect(() => {
+    if (!ready || !mode || mode === 'worker') return undefined;
+    return liveUpdates(async () => {
+      try {
+        const s = await api('GET', '/api/state');
+        const before = dbRef.current;
+        if (!before) return;
+        const mine = (m) => !before.messages.some((x) => x.id === m.id);
+        if (mode === 'link') {
+          // a worker cannot read: speak any new message from the thekedar
+          const fresh = s.messages.filter((m) => m.direction === 'out' && mine(m));
+          if (fresh.length) { const m = fresh[fresh.length - 1]; toast(m.text); speak(m.text, m.lang === 'en' ? 'en-IN' : 'hi-IN'); }
+        } else {
+          const fresh = s.disputes.filter((d) => d.status === 'open' && !before.disputes.some((x) => x.id === d.id));
+          if (fresh.length) {
+            const w = s.workers.find((x) => x.id === fresh[fresh.length - 1].workerId);
+            const m = t.live.newComplaint(w ? (lang === 'en' ? w.name : w.nameHi || w.name) : '');
+            toast(m); say(m);
+          }
+        }
+        setDb(s);
+      } catch { /* next change will try again */ }
+    }, setLive);
+  }, [ready, mode, authed]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const logout = async () => {
+    try { await api('POST', '/api/auth/logout'); } catch { /* offline: forget it here anyway */ }
+    setAuth(null); setAuthed(false); setDb(null); pickMode(null);
+  };
 
   const pickMode = (m) => {
     voice.cancel();
@@ -120,13 +164,31 @@ export default function App() {
       </div>
     );
   }
+  // A worker reaches his own hisaab only through the link his thekedar sends.
+  if (mode === 'worker') {
+    return (
+      <div className="app">
+        <header>{brand()}<div className="hdr-actions"><button className="btn small ghost" onClick={() => pickMode(null)} aria-label={t.start.home} title={t.start.home}>⌂</button>{langBtn}</div></header>
+        <main className="screen"><div className="card ask-link"><span className="ico">📱</span><h2>{t.login.noLinkTitle}</h2><p>{t.login.noLink}</p><button className="btn" onClick={() => say(t.login.noLink)}>🔊 {t.play}</button></div></main>
+      </div>
+    );
+  }
+  if (mode === 'boss' && !authed) {
+    return (
+      <div className="app">
+        <header>{brand()}<div className="hdr-actions"><button className="btn small ghost" onClick={() => pickMode(null)} aria-label={t.start.home} title={t.start.home}>⌂</button>{langBtn}</div></header>
+        <main><Login t={t} toast={toast} onDone={() => { setDb(null); setAuthed(true); }} /></main>
+        {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
+      </div>
+    );
+  }
   if (err) return <div className="boot">⚠ {err}<br /><button className="btn" onClick={() => { setErr(''); load(); }}>Retry</button></div>;
   if (!db) return <div className="boot">{t.app}…</div>;
 
   const ctx = {
     db, setDb, t, lang, setLang, today, voice, listen, say, toast, goTab,
     pending, clearPending: () => setPending(null), aiEnabled: db.ai?.enabled,
-    autoListen, setAutoListen, sttLang, setSttLang, inDemo, isWorker: mode === 'worker',
+    autoListen, setAutoListen, sttLang, setSttLang, inDemo, isWorker: mode === 'worker' || mode === 'link', logout,
   };
   const openDisputes = db.disputes.filter((d) => d.status === 'open').length;
 
@@ -135,18 +197,18 @@ export default function App() {
   return (
     <div className="app">
       <header>
-        {brand(() => mode !== 'worker' && setTab('today'))}
+        {brand(() => !ctx.isWorker && setTab('today'))}
         <div className="hdr-actions">
-          <button className="btn small ghost" onClick={() => pickMode(null)} aria-label={t.start.home} title={t.start.home}>⌂</button>
-          {mode !== 'worker' && <button className={`btn small ${tab === 'phone' ? 'primary' : 'ghost'}`} onClick={() => setTab(tab === 'phone' ? 'today' : 'phone')} aria-label={t.workerPhone} title={t.workerPhone}>📱<span className="wide"> {t.workerPhone}</span></button>}
+          {mode !== 'link' && <button className="btn small ghost" onClick={() => pickMode(null)} aria-label={t.start.home} title={t.start.home}>⌂</button>}
+          {!ctx.isWorker && <button className={`btn small ${tab === 'phone' ? 'primary' : 'ghost'}`} onClick={() => setTab(tab === 'phone' ? 'today' : 'phone')} aria-label={t.workerPhone} title={t.workerPhone}>📱<span className="wide"> {t.workerPhone}</span></button>}
           {langBtn}
-          {mode !== 'worker' && <button className="btn small ghost" onClick={() => setTab('settings')} aria-label={t.settings}>⚙</button>}
+          {!ctx.isWorker && <button className="btn small ghost" onClick={() => setTab('settings')} aria-label={t.settings}>⚙</button>}
         </div>
       </header>
-      <div className={`modebar ${inDemo ? '' : 'own'}`}>{mode === 'worker' && inDemo ? t.start.workerDemo : inDemo ? t.start.inDemo : t.start.inOwn}</div>
+      <div className={`modebar ${inDemo ? '' : 'own'}`}><i className={`live-dot ${live ? 'on' : ''}`} title={live ? t.live.on : t.live.off} />{mode === 'link' ? t.login.yourOwn : inDemo ? t.start.inDemo : `${t.start.inOwn}${db.account ? ` · ${db.account.name}` : ''}`}</div>
       {queued > 0 && <div className="banner">⏳ {t.pendingSync(queued)}</div>}
       <main key={tab}><Screen ctx={ctx} /></main>
-      {mode !== 'worker' && <nav>
+      {!ctx.isWorker && <nav>
         {TABS.map(([k, icon]) => (
           <button key={k} className={tab === k ? 'on' : ''} onClick={() => goTab(k)}>
             <span className="ico">{icon}</span>

@@ -191,3 +191,12 @@ table.settle { width: 100%; border-collapse: collapse; font-size: .88rem; }
 .cal .day.closed, .wcard.closed { background: #e9e9ee; color: var(--muted); }
 .dispute.injury.open { border: 2px solid var(--bad); }
 .dispute .inline input { width: 84px; }
+.login h2 { text-align: center; margin-top: 14px; }
+.login .link { align-self: center; }
+.wa { margin-left: 8px; font-size: .8rem; color: #1a7f37; font-weight: 700; text-decoration: none; }
+.linkbox { flex: 1; min-width: 180px; font-size: .8rem; padding: 6px; border: 1px solid var(--line); border-radius: 8px; }
+.ask-link { text-align: center; padding: 28px 18px; display: flex; flex-direction: column; gap: 12px; align-items: center; margin-top: 18px; }
+.ask-link .ico { font-size: 2.6rem; }
+.ask-link p { font-size: 1.1rem; line-height: 1.5; margin: 0; }
+.live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #c9c2b8; margin-right: 7px; vertical-align: middle; }
+.live-dot.on { background: #2f7d4f; box-shadow: 0 0 0 3px #2f7d4f33; }

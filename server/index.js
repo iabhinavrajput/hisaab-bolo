@@ -2,8 +2,16 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { load, save, reset, id, isKhata } from './store.js';
+import { load, save, reset, id, isKhata, initStore, exists, whenSaved } from './store.js';
+import { subscribe, changed } from './live.js';
+import { usePg } from './pg.js';
 import { llmEnabled, llmParse } from './llm.js';
+import { signup, login, logout, session, ownerOf, linkFor, link, initAuth } from './auth.js';
+
+// Postgres (if DATABASE_URL is set) is ready before the first request.
+await initStore();
+await initAuth();
+whenSaved(changed);
 import { dailyMessage, workerReply, balance, todayISO, weekSummary, weekStart, attendanceOn, DISPUTE_KINDS } from '../src/lib/ledger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -12,24 +20,58 @@ const PORT = Number(process.env.PORT || 3000);
 
 export const app = express();
 app.use(express.json({ limit: '200kb' }));
+app.set('trust proxy', 1); // behind Render or another proxy
 
-// Which khata this browser is working in (see store.js). Anything unknown is the demo.
-app.use((req, _res, next) => {
+// Which khata a request works in:
+//   a logged-in thekedar: his own khata (Authorization: Bearer <session>)
+//   a worker's private link: only that worker, in that khata (x-worker-link)
+//   otherwise x-book: the demo, or a browser's own khata that no account owns yet
+const bearer = (req) => (req.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
+app.use('/api', (req, res, next) => {
+  const acc = session(bearer(req));
+  const wl = link(req.get('x-worker-link'));
   const b = String(req.get('x-book') || '');
+  if (acc) { req.book = acc.book; req.account = acc; return next(); }
+  if (req.get('x-worker-link')) {
+    if (!wl) return bad(res, 'this link is not valid', 404);
+    req.book = wl.book;
+    req.onlyWorker = wl.workerId;
+    return next();
+  }
+  if (bearer(req) && !req.path.startsWith('/auth/')) return bad(res, 'please log in again', 401);
   req.book = isKhata(b) ? b : 'demo';
+  if (req.book !== 'demo' && ownerOf(req.book)) return bad(res, 'please log in', 401);
   next();
 });
 
-const state = (db) => ({
-  workers: db.workers,
-  attendance: db.attendance,
-  money: db.money,
-  disputes: db.disputes,
-  messages: db.messages.slice(-400),
-  batches: db.batches.slice(-20).map(({ changes, ...b }) => b),
-  settings: db.settings,
-  ai: { enabled: llmEnabled() },
+// A worker's link can only read his own hisaab and talk to the thekedar.
+const WORKER_ROUTES = new Set(['GET /api/state', 'GET /api/events', 'POST /api/messages', 'POST /api/disputes']);
+app.use('/api', (req, res, next) => {
+  if (!req.onlyWorker) return next();
+  if (!WORKER_ROUTES.has(`${req.method} ${req.baseUrl}${req.path}`)) return bad(res, 'not allowed with a worker link', 403);
+  if (req.method === 'POST') req.body = { ...(req.body || {}), workerId: req.onlyWorker };
+  if (req.path === '/messages') req.body.direction = req.body.direction === 'out' ? 'out' : 'in';
+  next();
 });
+
+// What a request may see. A worker's link sees only his own records.
+const state = (db, req) => {
+  const only = req?.onlyWorker;
+  const mine = (x) => !only || x.workerId === only;
+  return {
+    workers: db.workers.filter((w) => !only || w.id === only),
+    attendance: db.attendance.filter(mine),
+    money: db.money.filter(mine),
+    disputes: db.disputes.filter(mine),
+    messages: db.messages.filter(mine).slice(-400),
+    batches: only ? [] : db.batches.slice(-20).map(({ changes, ...b }) => b),
+    settings: db.settings,
+    ai: { enabled: llmEnabled() },
+    storage: usePg ? 'postgres' : 'files',
+    account: req?.account || null,
+    workerLink: Boolean(only),
+  };
+};
 
 const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
 const isDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
@@ -41,11 +83,27 @@ function pushMessage(db, workerId, direction, text, lang, extra = {}) {
   return m;
 }
 
-app.get('/api/health', (_req, res) => res.json({ ok: true }));
+app.get('/api/health', (_req, res) => res.json({ ok: true, storage: usePg ? 'postgres' : 'files' }));
 
-app.get('/api/state', (req, res) => res.json(state(load(req.book))));
+const authReply = (res, out) => (out.error ? bad(res, out.error, out.code || 400) : res.json(out));
+app.post('/api/auth/signup', async (req, res) => authReply(res, await signup({ ...req.body, claimBook: req.body?.claimBook, bookExists: (b) => exists(b) && load(b).workers.length > 0 })));
+app.post('/api/auth/login', async (req, res) => authReply(res, await login(req.body || {})));
+app.post('/api/auth/logout', async (req, res) => { await logout(bearer(req)); res.json({ ok: true }); });
+app.get('/api/auth/me', (req, res) => (req.account ? res.json({ account: req.account }) : bad(res, 'not logged in', 401)));
 
-app.post('/api/workers', (req, res) => {
+// The thekedar sends this link to a worker on WhatsApp.
+app.post('/api/workers/:id/link', async (req, res) => {
+  const db = load(req.book);
+  if (!db.workers.some((w) => w.id === req.params.id)) return bad(res, 'worker not found', 404);
+  res.json({ token: await linkFor(req.book, req.params.id) });
+});
+
+app.get('/api/state', (req, res) => res.json(state(load(req.book), req)));
+
+// Realtime: open this and get an event whenever this khata changes.
+app.get('/api/events', (req, res) => subscribe(req, res));
+
+app.post('/api/workers', async (req, res) => {
   const db = load(req.book);
   const { name, nameHi = '', phone = '', rate, language = 'hi' } = req.body || {};
   if (!name || typeof name !== 'string' || !name.trim()) return bad(res, 'name required');
@@ -54,11 +112,11 @@ app.post('/api/workers', (req, res) => {
   if (phone && !/^\d{10}$/.test(phone)) return bad(res, 'phone must be 10 digits');
   const w = { id: id('w_'), name: name.trim().slice(0, 60), nameHi: String(nameHi).trim().slice(0, 60), phone, rate: r, language: ['hi', 'bho', 'en'].includes(language) ? language : 'hi', createdAt: new Date().toISOString() };
   db.workers.push(w);
-  save(db);
-  res.json({ worker: w, state: state(db) });
+  await save(db);
+  res.json({ worker: w, state: state(db, req) });
 });
 
-app.patch('/api/workers/:id', (req, res) => {
+app.patch('/api/workers/:id', async (req, res) => {
   const db = load(req.book);
   const w = db.workers.find((x) => x.id === req.params.id);
   if (!w) return bad(res, 'worker not found', 404);
@@ -73,13 +131,13 @@ app.patch('/api/workers/:id', (req, res) => {
   }
   if (language && ['hi', 'bho', 'en'].includes(language)) w.language = language;
   if (inactive !== undefined) w.inactive = Boolean(inactive);
-  save(db);
-  res.json({ worker: w, state: state(db) });
+  await save(db);
+  res.json({ worker: w, state: state(db, req) });
 });
 
 // Save one confirmed voice entry: attendance for a date + any money given.
-app.post('/api/batches', (req, res) => {
-  const out = saveBatch(load(req.book), req.body || {});
+app.post('/api/batches', async (req, res) => {
+  const out = await saveBatch(load(req.book), req.body || {}, req);
   if (out.error) return bad(res, out.error);
   res.json(out);
 });
@@ -96,7 +154,7 @@ function changeRate(db, w, rate, from = '9999-12-31') {
 
 const otDays = (db, hours) => (hours / 8) * (db.settings.otRate || 2);
 
-function saveBatch(db, body) {
+async function saveBatch(db, body, req) {
   const { date, transcript = '', items = [], today = todayISO(), kind = 'daily' } = body;
   if (!isDate(date)) return { error: 'date required (YYYY-MM-DD)' };
   if (!Array.isArray(items) || items.length === 0) return { error: 'nothing to save' };
@@ -137,12 +195,12 @@ function saveBatch(db, body) {
       pushMessage(db, wid, 'out', msg.text, msg.lang, { batchId: batch.id, kind });
     }
   }
-  save(db);
-  return { batch: { id: batch.id, date, createdAt: batch.createdAt }, state: state(db) };
+  await save(db);
+  return { batch: { id: batch.id, date, createdAt: batch.createdAt }, state: state(db, req) };
 }
 
 // Undo the last save (within 24 hours). Old values come back exactly.
-app.post('/api/undo', (req, res) => {
+app.post('/api/undo', async (req, res) => {
   const db = load(req.book);
   const batch = [...db.batches].reverse().find((b) => !b.undone);
   if (!batch) return bad(res, 'nothing to undo', 404);
@@ -160,12 +218,12 @@ app.post('/api/undo', (req, res) => {
   db.messages = db.messages.filter((m) => m.batchId !== batch.id);
   batch.undone = true;
   batch.undoneAt = new Date().toISOString();
-  save(db);
-  res.json({ undone: { id: batch.id, date: batch.date }, state: state(db) });
+  await save(db);
+  res.json({ undone: { id: batch.id, date: batch.date }, state: state(db, req) });
 });
 
 // Saturday settlement: pay each worker's full balance.
-app.post('/api/settle', (req, res) => {
+app.post('/api/settle', async (req, res) => {
   const db = load(req.book);
   const { workerIds = 'all', date = todayISO() } = req.body || {};
   if (!isDate(date)) return bad(res, 'bad date');
@@ -178,12 +236,12 @@ app.post('/api/settle', (req, res) => {
     if (due > 0) items.push({ workerId: w.id, payment: due });
   }
   if (!items.length) return bad(res, 'nothing due', 409);
-  const out = saveBatch(db, { date, items, kind: 'settle', today: date, transcript: req.body.transcript || 'settlement' });
+  const out = await saveBatch(db, { date, items, kind: 'settle', today: date, transcript: req.body.transcript || 'settlement' }, req);
   if (out.error) return bad(res, out.error);
   res.json(out);
 });
 
-app.post('/api/disputes', (req, res) => {
+app.post('/api/disputes', async (req, res) => {
   const db = load(req.book);
   const { workerId, date, claim = '', transcript = '', kind = 'attendance' } = req.body || {};
   const w = db.workers.find((x) => x.id === workerId);
@@ -193,18 +251,18 @@ app.post('/api/disputes', (req, res) => {
   const amount = money(req.body.amount);
   const hours = Math.min(16, Math.max(0, Number(req.body.hours) || 0));
   if (db.disputes.some((x) => x.status === 'open' && x.workerId === workerId && x.date === date && (x.kind || 'attendance') === kind && (x.amount || 0) === amount)) {
-    return res.json({ skipped: 'alreadyOpen', state: state(db) });
+    return res.json({ skipped: 'alreadyOpen', state: state(db, req) });
   }
   const rec = attendanceOn(db, workerId, date);
-  if ((kind === 'attendance' || kind === 'fullday') && rec?.status === 'full') return res.json({ skipped: 'alreadyFull', state: state(db) });
-  if (kind === 'attendance' && rec?.status === 'half') return res.json({ skipped: 'isHalf', state: state(db) });
+  if ((kind === 'attendance' || kind === 'fullday') && rec?.status === 'full') return res.json({ skipped: 'alreadyFull', state: state(db, req) });
+  if (kind === 'attendance' && rec?.status === 'half') return res.json({ skipped: 'isHalf', state: state(db, req) });
   const d = { id: id('d_'), workerId, date, kind, amount, hours, claim: String(claim || transcript).slice(0, 500), status: 'open', createdAt: new Date().toISOString() };
   db.disputes.push(d);
-  save(db);
-  res.json({ dispute: d, state: state(db) });
+  await save(db);
+  res.json({ dispute: d, state: state(db, req) });
 });
 
-app.post('/api/disputes/:id', (req, res) => {
+app.post('/api/disputes/:id', async (req, res) => {
   const db = load(req.book);
   const d = db.disputes.find((x) => x.id === req.params.id);
   if (!d) return bad(res, 'dispute not found', 404);
@@ -242,33 +300,33 @@ app.post('/api/disputes/:id', (req, res) => {
   }
   const msg = workerReply(db, w, accept ? 'disputeOk' : 'disputeNo', today, { date: d.date, kind, amount, hours, half });
   pushMessage(db, w.id, 'out', msg.text, msg.lang, { kind: 'dispute' });
-  save(db);
-  res.json({ dispute: d, state: state(db) });
+  await save(db);
+  res.json({ dispute: d, state: state(db, req) });
 });
 
 // Log a worker's voice question and the app's spoken answer (the simulated WhatsApp thread).
-app.post('/api/messages', (req, res) => {
+app.post('/api/messages', async (req, res) => {
   const db = load(req.book);
   const { workerId, direction = 'in', text = '', lang = 'hi', kind = 'query' } = req.body || {};
   if (!db.workers.find((x) => x.id === workerId)) return bad(res, 'worker not found', 404);
   if (!String(text).trim()) return bad(res, 'empty message');
   const m = pushMessage(db, workerId, direction === 'out' ? 'out' : 'in', String(text).slice(0, 1000), lang, { kind });
-  save(db);
-  res.json({ message: m, state: state(db) });
+  await save(db);
+  res.json({ message: m, state: state(db, req) });
 });
 
-app.post('/api/settings', (req, res) => {
+app.post('/api/settings', async (req, res) => {
   const db = load(req.book);
   if (typeof req.body?.autoMessages === 'boolean') db.settings.autoMessages = req.body.autoMessages;
   if ([1, 2].includes(req.body?.otRate)) db.settings.otRate = req.body.otRate;
-  save(db);
-  res.json({ state: state(db) });
+  await save(db);
+  res.json({ state: state(db, req) });
 });
 
-app.post('/api/reset', (req, res) => {
+app.post('/api/reset', async (req, res) => {
   if (req.book !== 'demo') return bad(res, 'only the demo khata can be reset');
-  const db = reset(isDate(req.body?.today) ? req.body.today : todayISO());
-  res.json({ state: state(db) });
+  const db = await reset(isDate(req.body?.today) ? req.body.today : todayISO());
+  res.json({ state: state(db, req) });
 });
 
 app.post('/api/parse', async (req, res) => {
@@ -304,7 +362,7 @@ app.use((err, _req, res, _next) => {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   app.listen(PORT, '0.0.0.0', () => {
-    load();
+    // no khata is created at start: the demo is made only if someone opens it
     console.log(`Hisaab Bolo running on http://localhost:${PORT}  (AI parser: ${llmEnabled() ? 'on' : 'key not set, using built-in parser'})`);
   });
 }

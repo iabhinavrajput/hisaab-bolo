@@ -36,11 +36,11 @@ export default function WorkerPhone({ ctx }) {
   return (
     <div className="screen phone-screen">
       <h2>{isWorker ? t.start.workerSub : t.phoneTitle}</h2>
-      <label className="inline">{t.pickWorker}
+      {db.workers.length > 1 && <label className="inline">{t.pickWorker}
         <select value={wid} onChange={(e) => setWid(e.target.value)}>
           {db.workers.map((x) => <option key={x.id} value={x.id}>{lang === 'en' ? x.name : x.nameHi || x.name} · {t.langs[x.language]}</option>)}
         </select>
-      </label>
+      </label>}
       <div className="phone">
         <div className="phone-top">💬 Hisaab Bolo · {w ? (w.nameHi || w.name) : ''}</div>
         <Thread msgs={msgs} t={t} />

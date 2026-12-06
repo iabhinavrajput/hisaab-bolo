@@ -21,7 +21,8 @@ docker compose up --build
 Open **http://localhost:3000** in **Chrome or Edge** and allow the microphone.
 
 - No API keys and no `.env` file are needed. Voice in and out use the browser's built-in Web Speech API, and the Hindi/Hinglish understanding is done by our own parser in `src/lib/parser.js`.
-- The app starts with 8 demo workers and two weeks of data. **Settings (⚙) → Reset demo data** restores it at any time.
+- The app starts empty. A thekedar creates a khata with his phone number and a PIN, then adds workers by voice. Each worker opens his own hisaab through a private link sent on WhatsApp.
+- A sample khata with 8 workers opens at `/?demo` (for presentations); **Settings (⚙) → Reset demo data** restores it.
 - Firefox and Safari have no speech recognition. There you can type the same sentences into the box under the mic, and everything else works.
 
 Without Docker: `npm install && npm run build && npm start` (Node 20+).
@@ -66,7 +67,9 @@ If `OPENAI_API_KEY` is set, messy sentences are first sent to an OpenAI-compatib
 
 ```
 server/index.js      Express API + serves the built UI on port 3000
-server/store.js      JSON-file database (Docker volume /app/data) + demo seed data
+server/store.js      khata storage: Postgres (JSONB, one row per khata) or JSON files + demo seed data
+server/pg.js         Postgres connection and tables (used when DATABASE_URL is set; docker compose sets it)
+server/auth.js       thekedar accounts (phone + PIN, hashed), sessions, private worker links
 server/llm.js        optional AI parser (only with OPENAI_API_KEY)
 src/lib/translit.js  Devanagari → Roman, phonetic name matching
 src/lib/parser.js    Hindi/Hinglish/Bhojpuri understanding: attendance, money, intents, worker questions

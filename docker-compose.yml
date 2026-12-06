@@ -6,13 +6,40 @@ services:
       - "3000:3000"
     environment:
       - PORT=3000
+      # Postgres below. Leave DATABASE_URL unset to use the built-in one.
+      - DATABASE_URL=${DATABASE_URL:-postgres://hisaab:${POSTGRES_PASSWORD:-hisaab}@db:5432/hisaab}
       # Optional. The app works fully without these (built-in Hindi parser).
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.openai.com/v1}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
     volumes:
+      # old JSON files: moved into Postgres automatically on the first start
       - hisaab-data:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      # Local password for the database inside Docker only.
+      - POSTGRES_USER=hisaab
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-hisaab}
+      - POSTGRES_DB=hisaab
+    # Open only on this computer (127.0.0.1), so a GUI like TablePlus or pgAdmin can look at the data.
+    # 5434, because 5432 is often taken by a Postgres installed on the Mac.
+    ports:
+      - "127.0.0.1:${DB_PORT:-5434}:5432"
+    volumes:
+      - hisaab-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hisaab -d hisaab"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
     restart: unless-stopped
 
 volumes:
   hisaab-data:
+  hisaab-pg:

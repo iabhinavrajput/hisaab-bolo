@@ -9,7 +9,7 @@ delete process.env.OPENAI_API_KEY;
 const { app } = await import('../server/index.js');
 const { balance } = await import('../src/lib/ledger.js');
 const { reset } = await import('../server/store.js');
-reset('2026-11-28'); // fixed "today", so the seed never depends on the real date
+await reset('2026-11-28'); // fixed "today", so the seed never depends on the real date
 
 const server = app.listen(0);
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -17,7 +17,7 @@ const call = async (method, url, body) => {
   const r = await fetch(base + url, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, json: await r.json() };
 };
-test.after(() => server.close());
+test.after(async () => { server.close(); await (await import('../server/pg.js')).close(); });
 
 test('starts with seeded workers and no AI key', async () => {
   const { json } = await call('GET', '/api/state');
@@ -84,8 +84,14 @@ test('own khata starts empty and is separate from the demo', async () => {
   assert.equal((await (await req(b, 'GET', '/api/state')).json()).workers.length, 0);
   assert.equal((await (await req('demo', 'GET', '/api/state')).json()).workers.length, demoBefore);
   assert.equal((await req(a, 'POST', '/api/reset', {})).status, 400);
-  assert.ok(fs.existsSync(path.join(process.env.DATA_DIR, 'khata', `${a}.json`)));
-  assert.ok(!fs.existsSync(path.join(process.env.DATA_DIR, 'khata', `${b}.json`)));
+  if (!process.env.DATABASE_URL) {
+    assert.ok(fs.existsSync(path.join(process.env.DATA_DIR, 'khata', `${a}.json`)));
+    assert.ok(!fs.existsSync(path.join(process.env.DATA_DIR, 'khata', `${b}.json`)));
+  } else {
+    const { q } = await import('../server/pg.js');
+    assert.equal((await q('select count(*)::int n from khatas where book = $1', [a])).rows[0].n, 1);
+    assert.equal((await q('select count(*)::int n from khatas where book = $1', [b])).rows[0].n, 0);
+  }
   // a strange book name can never become a file path: it is just the demo
   assert.equal((await (await req('../../etc/passwd', 'GET', '/api/state')).json()).workers.length, demoBefore);
 });
@@ -178,4 +184,82 @@ test('a worker who left is still paid', async () => {
   await req('PATCH', `/api/workers/${w.id}`, { inactive: true });
   const s = (await req('POST', '/api/settle', { workerIds: 'all', date: '2026-11-28' })).state;
   assert.equal(balance(s, s.workers[0]), 0);
+});
+
+test('thekedar login: own khata, PIN lockout, worker link sees only himself', async () => {
+  const send = async (method, url, body, headers = {}) => {
+    const r = await fetch(base + url, { method, headers: { 'content-type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined });
+    return { status: r.status, json: await r.json() };
+  };
+  // a khata started before signing up is kept
+  const old = 'k_00000000000000ff';
+  await send('POST', '/api/workers', { name: 'Mohan', rate: 500 }, { 'x-book': old });
+  const up = await send('POST', '/api/auth/signup', { name: 'Raju', phone: '9876500099', pin: '4321', claimBook: old });
+  assert.equal(up.status, 200);
+  assert.equal(up.json.account.book, old);
+  assert.equal((await send('POST', '/api/auth/signup', { name: 'X', phone: '9876500099', pin: '1111' })).status, 409);
+  assert.equal((await send('POST', '/api/auth/signup', { name: 'X', phone: '12345', pin: '1111' })).status, 400);
+  const me = { authorization: `Bearer ${up.json.token}` };
+  const st = await send('GET', '/api/state', null, me);
+  assert.equal(st.json.workers[0].name, 'Mohan');
+  assert.equal(st.json.account.name, 'Raju');
+  // once owned, the khata no longer opens by its id alone
+  assert.equal((await send('GET', '/api/state', null, { 'x-book': old })).status, 401);
+  // a second worker, and a link for the first
+  const w2 = (await send('POST', '/api/workers', { name: 'Sohan', rate: 450 }, me)).json.worker;
+  await send('POST', '/api/batches', { date: '2026-12-05', today: '2026-12-05', items: [{ workerId: st.json.workers[0].id, status: 'full' }, { workerId: w2.id, status: 'full', advance: 200 }] }, me);
+  const link = (await send('POST', `/api/workers/${st.json.workers[0].id}/link`, null, me)).json.token;
+  assert.equal((await send('POST', `/api/workers/${st.json.workers[0].id}/link`, null, me)).json.token, link); // same link every time
+  const wl = { 'x-worker-link': link };
+  const ws = (await send('GET', '/api/state', null, wl)).json;
+  assert.deepEqual(ws.workers.map((w) => w.name), ['Mohan']);
+  assert.ok(ws.attendance.every((a) => a.workerId === st.json.workers[0].id) && ws.money.length === 0 && ws.batches.length === 0);
+  assert.equal(ws.account, null);
+  // the link can complain only as himself, and can change nothing else
+  const d = await send('POST', '/api/disputes', { workerId: w2.id, date: '2026-12-04', kind: 'attendance', claim: 'aaya tha' }, wl);
+  assert.equal(d.json.dispute.workerId, st.json.workers[0].id);
+  for (const [m, u, b] of [['POST', '/api/batches', { date: '2026-12-05', items: [{ workerId: w2.id, status: 'absent' }] }], ['POST', '/api/settle', {}], ['POST', `/api/disputes/${d.json.dispute.id}`, { action: 'accept' }], ['PATCH', `/api/workers/${w2.id}`, { rate: 50 }], ['POST', '/api/undo'], ['POST', '/api/reset']]) {
+    assert.equal((await send(m, u, b, wl)).status, 403, u);
+  }
+  assert.equal((await send('GET', '/api/state', null, { 'x-worker-link': 'f'.repeat(24) })).status, 404);
+  // wrong PIN five times locks the account for a while, even with the right PIN
+  for (let i = 0; i < 4; i++) assert.equal((await send('POST', '/api/auth/login', { phone: '9876500099', pin: '0000' })).status, 401);
+  assert.equal((await send('POST', '/api/auth/login', { phone: '9876500099', pin: '0000' })).status, 429);
+  assert.equal((await send('POST', '/api/auth/login', { phone: '9876500099', pin: '4321' })).status, 429);
+  // logging out ends the session
+  await send('POST', '/api/auth/logout', null, me);
+  assert.equal((await send('GET', '/api/state', null, me)).status, 401);
+  // the PIN is never stored as it is
+  const raw = process.env.DATABASE_URL
+    ? JSON.stringify((await (await import('../server/pg.js')).q('select a.*, s.* from accounts a left join sessions s using (phone)')).rows)
+    : fs.readFileSync(path.join(process.env.DATA_DIR, 'accounts.json'), 'utf8');
+  assert.ok(!raw.includes('"4321"') && !raw.includes(up.json.token));
+});
+
+test('realtime: open screens hear about changes, a worker link only for his khata', async () => {
+  const listen = async (headers) => {
+    const ctrl = new AbortController();
+    const res = await fetch(base + '/api/events', { headers, signal: ctrl.signal });
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    const got = [];
+    (async () => { try { for (;;) { const { value, done } = await reader.read(); if (done) break; got.push(value); } } catch { /* closed */ } })();
+    return { status: res.status, got, close: () => ctrl.abort() };
+  };
+  const h = (b) => ({ 'content-type': 'application/json', 'x-book': b });
+  const A = 'k_000000000000a1a1', B = 'k_000000000000b2b2';
+  const w = (await (await fetch(base + '/api/workers', { method: 'POST', headers: h(A), body: JSON.stringify({ name: 'Mohan', rate: 500 }) })).json()).worker;
+  const onA = await listen(h(A));
+  const onB = await listen(h(B));
+  assert.equal(onA.status, 200);
+  await fetch(base + '/api/batches', { method: 'POST', headers: h(A), body: JSON.stringify({ date: '2026-12-05', items: [{ workerId: w.id, status: 'full' }] }) });
+  await new Promise((r) => setTimeout(r, 400));
+  assert.ok(onA.got.join('').includes('event: change'), 'A hears its own khata');
+  assert.ok(!onB.got.join('').includes('event: change'), 'B hears nothing');
+  const tok = (await (await fetch(base + `/api/workers/${w.id}/link`, { method: 'POST', headers: h(A) })).json()).token;
+  const onW = await listen({ 'x-worker-link': tok });
+  assert.equal(onW.status, 200);
+  await fetch(base + '/api/messages', { method: 'POST', headers: h(A), body: JSON.stringify({ workerId: w.id, direction: 'out', text: 'hello' }) });
+  await new Promise((r) => setTimeout(r, 400));
+  assert.ok(onW.got.join('').includes('event: change'), 'the worker hears it');
+  for (const l of [onA, onB, onW]) l.close();
 });

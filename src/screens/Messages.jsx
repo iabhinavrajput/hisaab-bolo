@@ -15,7 +15,7 @@ export default function Messages({ ctx }) {
     return (
       <div className="screen">
         <button className="btn ghost" onClick={() => setSel(null)}>← {nm(w)}</button>
-        <Thread msgs={msgs} t={t} />
+        <Thread msgs={msgs} t={t} phone={w.phone} />
       </div>
     );
   }
@@ -38,13 +38,17 @@ export default function Messages({ ctx }) {
   );
 }
 
-export function Thread({ msgs, t }) {
+// Opens WhatsApp with the text ready to send. Needs no WhatsApp API.
+export const waLink = (phone, text) => `https://wa.me/${phone ? `91${phone}` : ''}?text=${encodeURIComponent(text)}`;
+
+export function Thread({ msgs, t, phone }) {
   if (!msgs.length) return <p className="muted-text">{t.noMessages}</p>;
   return (
     <div className="thread">
       {msgs.map((m) => (
         <div key={m.id} className={`bubble ${m.direction}`}>
           {m.direction === 'out' && <button className="play" onClick={() => speak(m.text, speechLang(m.lang))} aria-label={t.play}>▶</button>}
+          {m.direction === 'out' && phone && <a className="wa" href={waLink(phone, m.text)} target="_blank" rel="noreferrer" aria-label="WhatsApp">WhatsApp</a>}
           <span>{m.text}</span>
           <small>{new Date(m.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</small>
         </div>

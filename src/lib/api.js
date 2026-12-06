@@ -20,12 +20,65 @@ export function ownKhata() {
   return ownId;
 }
 
+// A logged-in thekedar's session, and a worker's private link, both kept on the phone.
+const AKEY = 'hb_auth';
+let auth = null;
+try { auth = localStorage.getItem(AKEY); } catch { /* storage may be blocked */ }
+export const getAuth = () => auth;
+export function setAuth(t) {
+  auth = t || null;
+  try { if (auth) localStorage.setItem(AKEY, auth); else localStorage.removeItem(AKEY); } catch { /* ignore */ }
+}
+let workerLink = null;
+export const setWorkerLink = (t) => { workerLink = t; };
+
 export const queuedCount = () => readQ().length;
+
+const headersFor = (inBook, body) => ({
+  'x-book': inBook,
+  // a worker's link never carries the thekedar's login, even on the same phone
+  ...(auth && inBook !== 'demo' && !workerLink ? { authorization: `Bearer ${auth}` } : {}),
+  ...(workerLink ? { 'x-worker-link': workerLink } : {}),
+  ...(body ? { 'content-type': 'application/json' } : {}),
+});
+
+// Realtime: calls onChange whenever this khata changes on any phone. Reconnects by itself.
+// Returns a function that closes it.
+export function liveUpdates(onChange, onStatus = () => {}) {
+  const ctrl = new AbortController();
+  const inBook = book;
+  let wait = 1000;
+  (async () => {
+    while (!ctrl.signal.aborted) {
+      try {
+        const res = await fetch('/api/events', { headers: headersFor(inBook), signal: ctrl.signal });
+        if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+        onStatus(true);
+        wait = 1000;
+        const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buf = '';
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += value;
+          const parts = buf.split('\n\n');
+          buf = parts.pop();
+          if (parts.some((p) => p.includes('event: change'))) onChange();
+        }
+      } catch { /* offline or server restarting */ }
+      if (ctrl.signal.aborted) break;
+      onStatus(false);
+      await new Promise((r) => setTimeout(r, wait));
+      wait = Math.min(wait * 2, 15000);
+    }
+  })();
+  return () => ctrl.abort();
+}
 
 export async function api(method, url, body, inBook = book) {
   const res = await fetch(url, {
     method,
-    headers: { 'x-book': inBook, ...(body ? { 'content-type': 'application/json' } : {}) },
+    headers: headersFor(inBook, body),
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
