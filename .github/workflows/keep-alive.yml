@@ -1,0 +1,18 @@
+# Pings the live app every 10 minutes so Render's free plan does not put it to sleep.
+# GitHub runs scheduled workflows only from the default branch (main), and may pause
+# them after 60 days without commits; GitHub may also start them a few minutes late.
+name: keep-alive
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping app and database
+        env:
+          URL: ${{ vars.KEEPALIVE_URL || 'https://hisaab-bolo.onrender.com' }}
+        run: curl -fsS --retry 3 --retry-delay 10 --max-time 90 "$URL/api/health?deep=1"

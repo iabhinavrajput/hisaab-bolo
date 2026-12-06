@@ -19,6 +19,13 @@ const call = async (method, url, body) => {
 };
 test.after(async () => { server.close(); await (await import('../server/pg.js')).close(); });
 
+test('health: deep check reports storage', async () => {
+  const { json } = await call('GET', '/api/health?deep=1');
+  assert.equal(json.ok, true);
+  assert.equal(json.storage, process.env.DATABASE_URL ? 'postgres' : 'files');
+  if (process.env.DATABASE_URL) assert.equal(json.db, 'ok');
+});
+
 test('starts with seeded workers and no AI key', async () => {
   const { json } = await call('GET', '/api/state');
   assert.equal(json.workers.length, 8);

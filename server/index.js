@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { load, save, reset, id, isKhata, initStore, exists, whenSaved } from './store.js';
 import { subscribe, changed } from './live.js';
-import { usePg } from './pg.js';
+import { usePg, q } from './pg.js';
 import { llmEnabled, llmParse } from './llm.js';
 import { signup, login, logout, session, ownerOf, linkFor, link, initAuth } from './auth.js';
 
@@ -83,7 +83,14 @@ function pushMessage(db, workerId, direction, text, lang, extra = {}) {
   return m;
 }
 
-app.get('/api/health', (_req, res) => res.json({ ok: true, storage: usePg ? 'postgres' : 'files' }));
+// /api/health?deep=1 also asks the database, so a keep-alive ping keeps both awake.
+app.get('/api/health', async (req, res) => {
+  const out = { ok: true, storage: usePg ? 'postgres' : 'files' };
+  if (req.query.deep && usePg) {
+    try { await q('select 1'); out.db = 'ok'; } catch (e) { return res.status(503).json({ ok: false, storage: 'postgres', db: e.message }); }
+  }
+  res.json(out);
+});
 
 const authReply = (res, out) => (out.error ? bad(res, out.error, out.code || 400) : res.json(out));
 app.post('/api/auth/signup', async (req, res) => authReply(res, await signup({ ...req.body, claimBook: req.body?.claimBook, bookExists: (b) => exists(b) && load(b).workers.length > 0 })));
