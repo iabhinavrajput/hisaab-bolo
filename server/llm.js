@@ -35,7 +35,12 @@ export async function llmParse(text, workers) {
     }),
     signal: AbortSignal.timeout(12000),
   });
-  if (!res.ok) throw new Error(`AI parser failed (${res.status})`);
+  if (!res.ok) {
+    // Log the provider's reason (for example "API key not valid"). It never contains the key.
+    const why = (await res.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);
+    console.error(`AI parser failed (${res.status}) with model "${MODEL}" at ${BASE}: ${why}`);
+    throw new Error(`AI parser failed (${res.status})`);
+  }
   const data = await res.json();
   const raw = data.choices?.[0]?.message?.content || '{}';
   const out = JSON.parse(raw.replace(/^\s*```(?:json)?|```\s*$/g, '')); // some models wrap JSON in a code fence
