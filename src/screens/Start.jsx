@@ -1,5 +1,6 @@
 import MicButton from '../components/MicButton.jsx';
 import { translit } from '../lib/translit.js';
+import { speak as speakNow } from '../lib/voice.js';
 
 // First screen: who is using the app? Choose by voice or by tapping.
 // The demo khata (8 sample workers) is hidden. It shows only with ?demo in the address,
@@ -9,10 +10,21 @@ const SHOW_DEMO = typeof window !== 'undefined' && new URLSearchParams(window.lo
 export default function Start({ t, voice, listen, toast, onPick }) {
   const onSpeech = (text) => {
     const s = translit(text).toLowerCase();
-    if (/the+k|contract/.test(s)) return onPick('boss');
-    if (/ma[zj]a?d|worker|labou?r/.test(s)) return onPick('worker');
+    // "मैं ठेकेदार नहीं मजदूर हूं": the word after "not" is the answer
+    const after = s.split(/\b(?:nahi|nahin|naheen|nahee|not)\b/).pop();
+    const worker = /ma[zj]a?d|ma[zj]oo?r|worker|labou?r|lebar|mist(ri|ree)|belda+r|ka+r(i|ee)ga+r|ka+mga+r|kaam ?karne|mera hisa+b|meraa hisa+b|mujhe (apna|mera) hisa+b/;
+    const boss = /\bthe+ke|thekedar|contract|maa?lik|munsh|sup(e|a)rva+i?(z|j)|ha+[jz](i|ee)r(i|ee) laga|ma[zj]doo?ro+n? k(i|ee)/;
+    // "ठेकेदार साहब ने भेजा है": a worker sent by the thekedar; "मेरे मजदूर का हिसाब": the thekedar
+    if (/the+ke.*(ne bhej|bheja|ka link)/.test(s)) return onPick('worker');
+    if (/(mere|hamar|my) (ma[zj]a?d|ma[zj]oo?r|worker|labou?r)/.test(s)) return onPick('boss');
+    if (worker.test(after) && !boss.test(after)) return onPick('worker');
+    if (boss.test(after)) return onPick('boss');
+    if (worker.test(s)) return onPick('worker');
     if (SHOW_DEMO && /dem|namoon|namun/.test(s)) return onPick('demo');
-    return toast((SHOW_DEMO ? t.start.mic : t.start.micNoDemo));
+    const m = t.startAgain || (SHOW_DEMO ? t.start.mic : t.start.micNoDemo);
+    toast(m);
+    try { window.speechSynthesis && speakNow(m); } catch { /* no voice */ }
+    return undefined;
   };
   return (
     <div className="screen start">

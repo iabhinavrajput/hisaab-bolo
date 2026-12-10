@@ -139,11 +139,13 @@ test('every kind of complaint makes the right correction', async () => {
   await enter({ status: 'absent' }, '2026-11-26');
   await claim({ kind: 'attendance', date: '2026-11-26' }, { half: true });
   assert.equal(await bal(), 1000);
-  for (const kind of ['leave', 'injury', 'general', 'payment']) {
+  for (const kind of ['leave', 'injury', 'general']) {
     const r = await claim({ kind });
     assert.equal(r.status, 200, kind);
     assert.ok(r.json.state.messages.at(-1).text.length > 10, kind);
   }
+  // "पैसे नहीं मिले" with no amount: accepting needs the amount, never a silent "मान ली"
+  assert.equal((await claim({ kind: 'payment' })).status, 400);
   assert.equal(await bal(), 1000);
   const no = await claim({ kind: 'rate', amount: 900 }, { action: 'reject' });
   assert.equal(no.json.state.workers[0].rate, 400);

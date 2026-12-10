@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { weekSummary, formatINR, balance, yearDays, attendanceOn } from '../lib/ledger.js';
 import { api } from '../lib/api.js';
+import { errorText } from '../lib/i18n.js';
 import { waLink } from './Messages.jsx';
 
 export default function Workers({ ctx }) {
@@ -55,7 +56,7 @@ function AddForm({ t, toast, setDb, onDone }) {
     try {
       const r = await api('POST', '/api/workers', { ...f, rate: Number(f.rate) });
       setDb(r.state); toast(`${f.name} ✓`); onDone();
-    } catch (er) { toast(er.message); }
+    } catch (er) { toast(/rate/.test(er.message) ? t.rateRange : /phone/.test(er.message) ? t.phoneBad : /name/.test(er.message) ? t.login.errors['name required'] || er.message : er.message); }
   };
   return (
     <form className="card add-card" onSubmit={submit}>
@@ -70,11 +71,12 @@ function AddForm({ t, toast, setDb, onDone }) {
 }
 
 function Detail({ ctx, w, onCert }) {
-  const { db, t, today, setDb, toast } = ctx;
+  const { db, t, today, setDb, toast, lang } = ctx;
   const [rate, setRate] = useState(w.rate);
+  useEffect(() => { setRate(w.rate); }, [w.rate]); // another phone changed it
   const [link, setLink] = useState('');
-  const makeLink = async () => {
-    try { const r = await api('POST', `/api/workers/${w.id}/link`); setLink(`${window.location.origin}/w/${r.token}`); } catch (e) { toast(e.message); }
+  const makeLink = async (renew = false) => {
+    try { const r = await api('POST', `/api/workers/${w.id}/link`, { renew }); setLink(`${window.location.origin}/w/${r.token}`); } catch (e) { toast(errorText(t, ctx.lang, e)); }
   };
   const month = today.slice(0, 7);
   const first = new Date(month + '-01T12:00:00');
@@ -84,14 +86,15 @@ function Detail({ ctx, w, onCert }) {
   const money = db.money.filter((m) => m.workerId === w.id).slice(-6).reverse();
 
   const saveField = async (patch) => {
-    try { const r = await api('PATCH', `/api/workers/${w.id}`, patch); setDb(r.state); toast('✓'); } catch (e) { toast(e.message); }
+    // a refused change puts the field back and says why in the screen's language
+    try { const r = await api('PATCH', `/api/workers/${w.id}`, patch); setDb(r.state); toast('✓'); } catch (e) { setRate(w.rate); toast(errorText(t, ctx.lang, e)); }
   };
 
   return (
     <div className="detail">
       <h4>{t.calendar}</h4>
       <div className="cal">
-        {['सो', 'मं', 'बु', 'गु', 'शु', 'श', 'र'].map((d) => <span key={d} className="dow">{d}</span>)}
+        {(ctx.lang === 'en' ? ['M', 'T', 'W', 'T ', 'F', 'S', 'S '] : ['सो', 'मं', 'बु', 'गु', 'शु', 'श', 'र']).map((d) => <span key={d} className="dow">{d}</span>)}
         {cells.map((d, i) => {
           if (!d) return <span key={i} />;
           const a = attendanceOn(db, w.id, d);
@@ -101,11 +104,13 @@ function Detail({ ctx, w, onCert }) {
       <div className="row wrap">
         <label className="inline">{t.rate} ₹<input inputMode="numeric" value={rate} onChange={(e) => setRate(e.target.value.replace(/\D/g, ''))} onBlur={() => Number(rate) !== w.rate && saveField({ rate: Number(rate) })} /></label>
         <label className="inline">{t.language}<select value={w.language} onChange={(e) => saveField({ language: e.target.value })}>{Object.entries(t.langs).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-        <span className="muted-text">{t.phone}: {w.phone || '—'}</span>
+        <label className="inline">{t.phone}<input inputMode="numeric" maxLength={10} defaultValue={w.phone || ''} key={w.phone || ''} onBlur={(e) => { const v = e.target.value.replace(/\D/g, ''); if (v !== (w.phone || '')) saveField({ phone: v }); }} /></label>
+        <button className="btn small ghost" onClick={() => { if (window.confirm(t.confirmRemoveTap(ctx.lang === 'en' ? w.name : w.nameHi || w.name))) saveField({ inactive: true }); }}>✗ {t.removeWorker}</button>
       </div>
       <div className="row wrap">
-        {!link && <button className="btn small" onClick={makeLink}>🔗 {t.login.makeLink}</button>}
-        {link && <a className="btn small primary" href={waLink(w.phone, t.login.linkText(w.nameHi || w.name, link))} target="_blank" rel="noreferrer">WhatsApp</a>}
+        {!link && <button className="btn small" onClick={() => makeLink(false)}>🔗 {t.login.makeLink}</button>}
+        {link && <button className="btn small ghost" onClick={() => makeLink(true)}>↻ {t.newLink}</button>}
+        {link && <a className="btn small primary" href={waLink(w.phone, t.login.linkText(lang === 'en' ? w.name : w.nameHi || w.name, link))} target="_blank" rel="noreferrer">WhatsApp</a>}
         {link && <input className="linkbox" readOnly value={link} onFocus={(e) => e.target.select()} />}
       </div>
       {money.length > 0 && (
@@ -138,9 +143,9 @@ function Certificate({ ctx, w, onClose }) {
         <p className="big">{t.certBody(lang === 'en' ? w.name : w.nameHi || w.name, year, days)}</p>
         <table>
           <thead><tr><th>{lang === 'en' ? 'Month' : 'महीना'}</th><th>{t.full}</th><th>{t.half}</th><th>{t.days}</th></tr></thead>
-          <tbody>{months.map((x) => <tr key={x.m}><td>{x.m}</td><td>{x.full}</td><td>{x.half}</td><td>{x.full + x.half / 2}</td></tr>)}</tbody>
+          <tbody>{months.map((x) => <tr key={x.m}><td>{new Date(x.m + '-15T12:00:00').toLocaleDateString(lang === 'en' ? 'en-IN' : 'hi-IN', { month: 'long', year: 'numeric' })}</td><td>{x.full}</td><td>{x.half}</td><td>{x.full + x.half / 2}</td></tr>)}</tbody>
         </table>
-        <p className="small">{lang === 'en' ? 'Worker' : 'मज़दूर'}: {w.name} · {t.phone}: {w.phone || '—'} · {lang === 'en' ? 'Generated' : 'बनाया गया'}: {today}</p>
+        <p className="small">{lang === 'en' ? 'Worker' : 'मज़दूर'}: {lang === 'en' ? w.name : w.nameHi || w.name} · {t.phone}: {w.phone || '—'} · {lang === 'en' ? 'Generated' : 'बनाया गया'}: {today}</p>
         <p className="small">{lang === 'en' ? 'Useful as supporting proof of 90+ working days for construction welfare board (BOCW) registration.' : 'निर्माण श्रमिक कल्याण बोर्ड (BOCW) में पंजीकरण के लिए 90+ दिन काम के सहायक प्रमाण के रूप में उपयोगी।'}</p>
         <div className="sign"><span>{lang === 'en' ? 'Thekedar signature' : 'ठेकेदार के हस्ताक्षर'}</span><span>{lang === 'en' ? 'Worker thumb / signature' : 'मज़दूर का अंगूठा / हस्ताक्षर'}</span></div>
       </article>

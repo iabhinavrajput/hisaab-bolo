@@ -104,6 +104,18 @@ export function nkey(word) {
   return s;
 }
 
+// A worker whose name is close to a misheard one (Chrome wrote प्रभु for पप्पू): for a
+// "did you mean?" question only, never for a silent match.
+export const closeName = (a, b) => {
+  const ka = nkey(a), kb = nkey(b);
+  if (ka.length < 3 || kb.length < 3) return false;
+  const d = levenshtein(ka, kb);
+  // one letter off (Sohan/Mohan), or two off with the same first sound (Prabhu/Pappu)
+  // also names that differ only in vowels (Kamal/Kamla, Mohini/Mohan): ask, do not guess
+  const sk = (s) => s[0] + s.slice(1).replace(/[aeiou]/g, '');
+  return d <= 1 || (d === 2 && ka[0] === kb[0] && Math.min(ka.length, kb.length) >= 4) || (sk(ka) === sk(kb) && sk(ka).length >= 3);
+};
+
 export function levenshtein(a, b) {
   if (a === b) return 0;
   const m = a.length, n = b.length;
@@ -120,14 +132,25 @@ export function levenshtein(a, b) {
   return prev[n];
 }
 
-// Same-sounding names: exact phonetic key, or one edit apart for longer names.
+// Same-sounding names: the same phonetic key, or the same consonants in the same order
+// with the same first letter (कमला "kamala" = typed "Kamla"). Names that differ in a
+// consonant are different people: Sohan is not Mohan, Rakesh is not Ramesh.
 export function soundsLike(a, b) {
-  const ka = nkey(a), kb = nkey(b);
+  let ka = nkey(a), kb = nkey(b);
   if (!ka || !kb) return false;
   if (ka === kb) return true;
-  if (Math.min(ka.length, kb.length) >= 5 && levenshtein(ka, kb) <= 1) return true;
-  // Same consonant skeleton (कमला "kamala" vs typed "Kamla"): first letter must match too.
-  const sk = (s) => s[0] + s.slice(1).replace(/[aeiou]/g, '');
-  const sa = sk(ka), sb = sk(kb);
-  return sa.length >= 3 && sa === sb;
+  // Bhojpuri "-वा" nickname: मोहनवा = Mohan, गोपलवा = Gopal
+  const nick = (x) => x.length >= 4 && x.endsWith('v');
+  if (nick(ka) && !nick(kb)) ka = ka.slice(0, -1);
+  else if (nick(kb) && !nick(ka)) kb = kb.slice(0, -1);
+  if (ka === kb) return true;
+  // Only a dropped short "a" (कमला "kamala" vs typed "Kamla"): the longer one minus some a's is the shorter.
+  const [long, short] = ka.length > kb.length ? [ka, kb] : [kb, ka];
+  if (long.length === short.length || short.length < 3 || long[0] !== short[0]) return false;
+  let j = 0;
+  for (let i = 0; i < long.length; i++) {
+    if (long[i] === short[j]) j++;
+    else if (long[i] !== 'a') return false;
+  }
+  return j === short.length;
 }

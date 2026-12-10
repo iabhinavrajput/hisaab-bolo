@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { speak } from '../lib/voice.js';
 import { speechLang } from '../lib/ledger.js';
 
@@ -42,14 +42,19 @@ export default function Messages({ ctx }) {
 export const waLink = (phone, text) => `https://wa.me/${phone ? `91${phone}` : ''}?text=${encodeURIComponent(text)}`;
 
 export function Thread({ msgs, t, phone }) {
+  // the newest reply is always in view
+  const box = useRef(null);
+  const lastId = msgs[msgs.length - 1]?.id;
+  useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [lastId]);
   if (!msgs.length) return <p className="muted-text">{t.noMessages}</p>;
   return (
-    <div className="thread">
+    <div className="thread" ref={box}>
       {msgs.map((m) => (
         <div key={m.id} className={`bubble ${m.direction}`}>
           {m.direction === 'out' && <button className="play" onClick={() => speak(m.text, speechLang(m.lang))} aria-label={t.play}>▶</button>}
           {m.direction === 'out' && phone && <a className="wa" href={waLink(phone, m.text)} target="_blank" rel="noreferrer" aria-label="WhatsApp">WhatsApp</a>}
           <span>{m.text}</span>
+          {m.kind === 'auto' && <small className="auto">🤖 {t.autoReply}</small>}
           <small>{new Date(m.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</small>
         </div>
       ))}

@@ -87,25 +87,30 @@ Key facts used in the deck and the Round 1 answers:
 
 ## Voice test checklist
 
-Reset demo data first. Hold the mic, speak, release.
+Open the demo khata at `/?demo` and reset it first (Settings → "Reset demo data"). Hold the mic, speak, release. Every change that moves money or removes data asks a spoken "हाँ / ना" first.
 
 | # | Say | Expected |
 | --- | --- | --- |
-| 1 | "Aaj Ramesh, Suresh aur Gopal aaye. Pappu half day. Suresh ko advance diya." | Asks "Kaunsa Ramesh?", then whether to add Gopal, then the advance amount |
-| 2 | "Yadav wala", "haan", "paanch sau" | Reads the whole entry back: "Aaj 4 log aaye… baaki 5 logon ka naam nahi aaya…" |
-| 3 | "Nahi, Pappu poora din tha" | Only Pappu's card changes |
-| 4 | "Haan, save karo" | Says it saved |
-| 5 | 📱 Worker's phone → "Mera kitna baaki hai?" | Speaks Ramesh's balance |
-| 6 | Settle tab → "Sabka payment ho gaya" | All balances go to ₹0 |
+| 1 | "Aaj Ramesh, Suresh aur Gopal aaye. Pappu half day. Suresh ko advance diya." | Asks "कौन सा रमेश? रमेश यादव या रमेश कुमार?" |
+| 2 | "Yadav wala" | Asks "Gopal लिस्ट में नहीं है। नया मज़दूर जोड़ें?" |
+| 3 | "Haan" | Asks Gopal's daily wage ("…की रोज़ की मज़दूरी कितनी है?") |
+| 4 | "Paanch sau" | Gopal is added at ₹500; asks "सुरेश को कितना एडवांस दिया?" |
+| 5 | "Teen sau" | Reads the entry back by name: "आज रमेश यादव, सुरेश, Gopal, पप्पू आए। पप्पू आधा दिन। सुरेश को ₹300 एडवांस। बाकी 5 लोगों का नाम नहीं आया, उन्हें छुट्टी मानेंगे। सेव करें?" |
+| 6 | "Nahi, Pappu poora din tha" | Only Pappu's card changes, then it reads back again |
+| 7 | "Haan, save karo" | Says it saved and the messages were sent |
+| 8 | 📱 Worker's phone (Ramesh Yadav) → "Mera kitna baaki hai?" | Speaks Ramesh's balance |
+| 9 | Same phone → "Main mangal ko bhi aaya tha" | A complaint for last Tuesday (the demo has Ramesh Yadav absent that day) |
+| 10 | Disputes tab → "Maan liya" → "Haan" | The claim is accepted, the worker is told, the calendar day turns green |
+| 11 | Settle tab → "Sabka payment ho gaya" → "Haan" | All balances go to ₹0 |
 
 ## Demo video script (about 2:55)
 
 - **0:00 to 0:15**: the problem, over the home screen.
-- **0:15 to 0:50**: tests 1 and 2.
-- **0:50 to 1:10**: correction and save.
+- **0:15 to 0:50**: checklist steps 1 to 5 (which Ramesh, add Gopal with his wage, Suresh's advance, the read-back).
+- **0:50 to 1:10**: correction and save (steps 6 and 7).
 - **1:10 to 1:30**: Messages → play Pappu's Bhojpuri message.
-- **1:30 to 2:05**: Worker's phone. Ask the balance, then "Main mangal ko bhi aaya tha" → Disputes → Accept, and the calendar turns green.
-- **2:05 to 2:25**: Settle → "Sabka payment ho gaya".
+- **1:30 to 2:05**: Worker's phone. Ask the balance, then "Main mangal ko bhi aaya tha" → Disputes → "Maan liya" → "Haan", and the calendar turns green.
+- **2:05 to 2:25**: Settle → "Sabka payment ho gaya" → "Haan".
 - **2:25 to 2:40**: "Pappu ko teen hazaar advance" shows the warning, then Cancel. Show the work-days certificate.
 - **2:40 to 2:55**: one command, `docker compose up`, no API keys; next step is a pilot with 10 thekedars in Lucknow.
 

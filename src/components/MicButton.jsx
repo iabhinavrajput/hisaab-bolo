@@ -7,6 +7,7 @@ import { sttSupported } from '../lib/voice.js';
 export default function MicButton({ voice, onStart, label, hint, t, onText, size = 'big', disabled, busy }) {
   const pressedAt = useRef(0);
   const toggled = useRef(false);
+  const joined = useRef(false); // this press joined a session the app had already started
   const [typing, setTyping] = useState(!sttSupported);
   const [draft, setDraft] = useState('');
 
@@ -20,8 +21,10 @@ export default function MicButton({ voice, onStart, label, hint, t, onText, size
       // "I am talking", never "stop": keep the same session and hold it open.
       voice.setHeld(true);
       pressedAt.current = Date.now();
+      joined.current = true;
       return;
     }
+    joined.current = false;
     voice.setHeld(true);
     pressedAt.current = Date.now();
     toggled.current = false;
@@ -32,6 +35,9 @@ export default function MicButton({ voice, onStart, label, hint, t, onText, size
     if (!voice.listening || !pressedAt.current) return;
     const heldFor = Date.now() - pressedAt.current;
     pressedAt.current = 0;
+    // joined the app's listening: let that session finish as it would have (it ends after the answer)
+    // joined the app's own listening: if something was already heard, finish now; if not, let it keep listening
+    if (joined.current) { joined.current = false; if (voice.interim) voice.stop(); return; }
     if (heldFor > 450) voice.stop(); // hold-to-talk released
     else toggled.current = true; // short tap: keep listening until next tap
   };
@@ -42,7 +48,10 @@ export default function MicButton({ voice, onStart, label, hint, t, onText, size
   // After the last heard word, stop by itself: soon in tap mode, later while held.
   useEffect(() => {
     if (!voice.listening || !voice.interim) return undefined;
-    const timer = setTimeout(() => voice.stop(), pressedAt.current ? 6000 : 2500);
+    // decided when it fires: still held -> wait, else stop
+    let timer;
+    const tick = () => { if (pressedAt.current) timer = setTimeout(tick, 1000); else voice.stop(); };
+    timer = setTimeout(tick, 2500);
     return () => clearTimeout(timer);
   }, [voice.listening, voice.interim]); // eslint-disable-line react-hooks/exhaustive-deps
 

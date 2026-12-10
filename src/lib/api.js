@@ -8,6 +8,7 @@ const writeQ = (q) => { try { localStorage.setItem(QKEY, JSON.stringify(q)); } c
 // The khata in use, sent with every request: 'demo' or this browser's own.
 let book = 'demo';
 export const setBook = (b) => { book = b; };
+export const currentBook = () => book;
 
 const KKEY = 'hb_khata';
 let ownId = null;
@@ -48,12 +49,15 @@ export function liveUpdates(onChange, onStatus = () => {}) {
   const ctrl = new AbortController();
   const inBook = book;
   let wait = 1000;
+  let reconnected = false;
   (async () => {
     while (!ctrl.signal.aborted) {
       try {
         const res = await fetch('/api/events', { headers: headersFor(inBook), signal: ctrl.signal });
         if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
         onStatus(true);
+        if (wait > 1000 || reconnected) onChange(); // missed while away (server restart, Render waking up)
+        reconnected = true;
         wait = 1000;
         const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
         let buf = '';
@@ -103,15 +107,30 @@ export async function saveBatch(body) {
   }
 }
 
-export async function flushQueue() {
+let flushing = null;
+export function flushQueue() {
+  // the 'online' event can fire twice while a flush runs: never send an entry twice
+  if (!flushing) flushing = flushNow().finally(() => { flushing = null; });
+  return flushing;
+}
+async function flushNow() {
   const q = readQ();
   if (!q.length) return null;
   let last = null;
-  const left = [];
+  const sent = new Set();
+  const key = (x) => `${x.at}|${x.body?.requestId || ''}|${x.book || ''}`;
   for (const item of q) {
     const to = item.book || 'demo';
-    try { const r = await api('POST', '/api/batches', item.body, to); if (to === book) last = r; } catch (e) { if (e instanceof TypeError) left.push(item); }
+    try {
+      const r = await api('POST', '/api/batches', item.body, to);
+      if (to === book) last = r;
+      sent.add(key(item));
+    } catch (e) {
+      // kept on network, server and login errors; only an entry the server refuses as wrong (400) is dropped
+      if (!(e instanceof TypeError || !e.status || e.status >= 500 || e.status === 401 || e.status === 429)) sent.add(key(item));
+    }
+    // read the queue again each time: an entry added meanwhile stays
+    writeQ(readQ().filter((x) => !sent.has(key(x))));
   }
-  writeQ(left);
   return last;
 }

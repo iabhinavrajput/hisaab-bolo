@@ -23,7 +23,8 @@ const TABS = [
 ];
 
 // A worker opens /w/<token> from WhatsApp: only his own hisaab, nothing else.
-const LINK = (window.location.pathname.match(/^\/w\/([0-9a-f]{24})$/) || [])[1] || null;
+// a link pasted with a trailing slash or in capitals still opens
+const LINK = (window.location.pathname.toLowerCase().match(/^\/w\/([0-9a-f]{24})\/?$/) || [])[1] || null;
 if (LINK) setWorkerLink(LINK);
 
 export default function App() {
@@ -44,9 +45,14 @@ export default function App() {
   const [queued, setQueued] = useState(queuedCount());
   const voice = useVoice();
   const t = STR[lang];
+  const langRef = useRef(lang); // read inside long-lived callbacks (live updates)
+  langRef.current = lang;
   const today = todayISO();
 
   const setLang = (l) => { setLangState(l); store.set('hb_lang', l); };
+  // a worker's own link opens in his language (an English-speaking worker gets English screens)
+  const linkWorker = mode === 'link' ? db?.workers?.[0] : null;
+  useEffect(() => { if (linkWorker) setLangState(linkWorker.language === 'en' ? 'en' : 'hi'); }, [linkWorker?.id, linkWorker?.language]); // eslint-disable-line react-hooks/exhaustive-deps
   const setAutoListen = (v) => { setAutoListenState(v); store.set('hb_autolisten', v); };
   const setSttLang = (v) => { setSttLangState(v); store.set('hb_stt', v); };
 
@@ -89,13 +95,14 @@ export default function App() {
           const fresh = s.disputes.filter((d) => d.status === 'open' && !before.disputes.some((x) => x.id === d.id));
           if (fresh.length) {
             const w = s.workers.find((x) => x.id === fresh[fresh.length - 1].workerId);
-            const m = t.live.newComplaint(w ? (lang === 'en' ? w.name : w.nameHi || w.name) : '');
+            const L = langRef.current, T = STR[L];
+            const m = T.live.newComplaint(w ? (L === 'en' ? w.name : w.nameHi || w.name) : '');
             toast(m); say(m);
           }
         }
         setDb(s);
       } catch { /* next change will try again */ }
-    }, setLive);
+    }, (on) => { setLive(on); if (on && queuedCount()) flushQueue().then((r) => { if (r?.state) setDb(r.state); setQueued(queuedCount()); }).catch(() => {}); });
   }, [ready, mode, authed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const logout = async () => {
@@ -120,6 +127,7 @@ export default function App() {
       setQueued(queuedCount());
     };
     window.addEventListener('online', onOnline);
+    if (navigator.onLine && queuedCount()) onOnline(); // reopened with internet: send what is waiting
     const iv = setInterval(() => setQueued(queuedCount()), 3000);
     return () => { window.removeEventListener('online', onOnline); clearInterval(iv); };
   }, []);
@@ -140,18 +148,19 @@ export default function App() {
       onError: (code) => {
         const m = { 'not-allowed': t.micBlocked, 'service-not-allowed': t.micBlocked, unsupported: t.noSpeechApi, network: t.sttNetwork, noisy: t.noisy, 'no-speech': t.noSpeech, 'audio-capture': t.micInUse, busy: t.micBusy, 'language-not-supported': t.noSpeechApi }[code] || t.noSpeech;
         toast(m);
-        if (code === 'noisy' || code === 'no-speech') speak(m, lang === 'en' ? 'en-IN' : 'hi-IN');
+        if (['noisy', 'no-speech', 'network', 'not-allowed', 'audio-capture'].includes(code)) speak(m, lang === 'en' ? 'en-IN' : 'hi-IN'); // spoken, for those who cannot read
       },
     });
   }, [voice, sttLang, t, toast, lang]);
 
-  const goTab = (name, p = null) => { setPending(p ? (typeof p === 'string' ? { text: p } : p) : null); setTab(name); };
+  // a new screen stops the old screen's listening and speech, so its question never answers here
+  const goTab = (name, p = null) => { if (name !== tab) { voice.cancel(); stopSpeaking(); } setPending(p ? (typeof p === 'string' ? { text: p } : p) : null); setTab(name); };
 
   const langBtn = <button className="btn small ghost" onClick={() => setLang(lang === 'hi' ? 'en' : 'hi')} aria-label="language">{lang === 'hi' ? 'EN' : 'हि'}</button>;
   const brand = (onClick) => (
     <div className="brand" onClick={onClick}>
       <span className="logo">हि</span>
-      <div><h1>{t.app}</h1><small>{t.tagline}</small></div>
+      <div><h1>{t.app}</h1><small className="wide">{t.tagline}</small></div>
     </div>
   );
 
@@ -182,7 +191,11 @@ export default function App() {
       </div>
     );
   }
-  if (err) return <div className="boot">⚠ {err}<br /><button className="btn" onClick={() => { setErr(''); load(); }}>Retry</button></div>;
+  if (err) {
+    // a worker cannot read: the problem is said aloud, in his language
+    const m = mode === 'link' ? t.linkBad : err;
+    return <div className="boot">⚠ {m}<br /><div className="row center"><button className="btn" onClick={() => speak(m, lang === 'en' ? 'en-IN' : 'hi-IN')}>🔊</button><button className="btn" onClick={() => { setErr(''); load(); }}>{t.retry}</button></div></div>;
+  }
   if (!db) return <div className="boot">{t.app}…</div>;
 
   const ctx = {

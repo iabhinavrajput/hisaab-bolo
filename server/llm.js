@@ -13,7 +13,7 @@ Workers list is given with ids. Return ONLY:
 {"date_offset": 0 | -1 | -2, "items": [{"workerId": "<id or null>", "heardName": "<name as spoken>", "status": "full" | "half" | "absent" | null, "advance": number, "payment": number, "deduction": number, "otHours": number, "extraHazri": number, "needsAmount": "advance" | "payment" | null}]}
 Rules: "aaye/aaya/present" = full; "half day/aadha din" = half; "nahi aaya/chhutti/naga" = absent; "sab/baaki sab aaye" applies to every listed worker not otherwise mentioned.
 Money given mid-week is "advance" unless they say payment/bhugtan/hisaab chukta. "kal" = date_offset -1. If money was given but no amount was spoken, set needsAmount to its type and leave the amount 0; never guess an amount. If a name matches two workers, set workerId null.
-Overtime hours go in otHours ("2 ghante overtime" = 2). "dedh hazri" = extraHazri 0.5, "double hazri" = extraHazri 1. Money cut from wages ("kaat lo") is deduction. kharchi and peshgi are advance. Never invent workers. Amounts are rupees as plain numbers.`;
+"paid"/payment/bhugtan without the word advance is payment. Speech-to-text often writes ओवरटाइम as "और टाइम"/"aur time", joins names (श्यामलाल = Shyam Lal), and writes Bhojpuri आइल as "Island"/"IL". Only list workers who were actually said, or covered by sab/baaki; never add an amount that was not spoken. Overtime hours go in otHours ("2 ghante overtime" = 2). "dedh hazri" = extraHazri 0.5, "double hazri" = extraHazri 1. Money cut from wages ("kaat lo") is deduction. kharchi and peshgi are advance. Never invent workers. Amounts are rupees as plain numbers.`;
 
 export async function llmParse(text, workers) {
   if (!KEY) {
@@ -43,6 +43,7 @@ export async function llmParse(text, workers) {
   }
   const data = await res.json();
   const raw = data.choices?.[0]?.message?.content || '{}';
-  const out = JSON.parse(raw.replace(/^\s*```(?:json)?|```\s*$/g, '')); // some models wrap JSON in a code fence
+  // some models wrap JSON in a code fence, or write a stray backslash ("\कमला")
+  const out = JSON.parse(raw.replace(/^\s*```(?:json)?|```\s*$/g, '').replace(/\\(?!["\\/bfnrt]|u[0-9a-fA-F]{4})/g, ''));
   return Array.isArray(out) ? (out[0]?.items ? out[0] : { items: out }) : out; // sometimes a bare list
 }

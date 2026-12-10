@@ -39,7 +39,8 @@ create table if not exists worker_links (
 // The database may still be starting (docker compose): try for about 30 seconds.
 export async function connect() {
   if (!usePg || pool) return;
-  pool = new pg.Pool({ connectionString: URL, max: 5 });
+  // a stuck database answers with an error, it never hangs every later write
+  pool = new pg.Pool({ connectionString: URL, max: 5, connectionTimeoutMillis: 5000, query_timeout: 10000, statement_timeout: 10000 });
   // An idle connection can drop (database restarted). Log it; the pool makes a new one.
   // Without this handler the whole app would crash.
   pool.on('error', (e) => console.error(`Postgres connection dropped: ${e.message}`));

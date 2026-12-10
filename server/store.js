@@ -53,6 +53,10 @@ export function seed(today = todayISO()) {
   }
   // Last Saturday everyone was paid up to then, except early in the week (Sunday to
   // Wednesday), so that the demo never opens with every balance at zero.
+  // the demo video's complaint: Ramesh Yadav says he came on Tuesday, the khata says absent
+  const tue = [...days].reverse().find((d) => new Date(d + 'T12:00:00').getDay() === 2);
+  const r1 = tue && db.attendance.find((a) => a.workerId === 'w1' && a.date === tue);
+  if (r1) r1.status = 'absent';
   const lastSat = addDays(lastMonday, 5);
   const thisWeekDays = days.filter((d) => d >= weekStart(today)).length;
   if (lastSat < today && thisWeekDays >= 3) {
@@ -66,6 +70,23 @@ export function seed(today = todayISO()) {
 
 // Books: "demo" is the pre-filled khata; "k_<16 hex>" is one browser's own, empty at first.
 const cache = new Map();
+// khatas whose last write failed: memory may be ahead of Postgres
+export const stale = new Set();
+const refreshing = new Map();
+export function refresh(book) {
+  if (!usePg || !stale.has(book)) return Promise.resolve();
+  // everyone waiting on this khata shares one read, and it runs in the write queue,
+  // after every write already queued (so a confirmed save is never replaced by an older copy)
+  if (!refreshing.has(book)) {
+    refreshing.set(book, serial(async () => {
+      if (!stale.has(book)) return;
+      const { rows } = await q('select data from khatas where book = $1', [book]);
+      if (rows[0]) cache.set(book, rows[0].data); else cache.delete(book);
+      stale.delete(book);
+    }).finally(() => refreshing.delete(book)));
+  }
+  return refreshing.get(book);
+}
 export const isKhata = (book) => /^k_[0-9a-f]{16}$/.test(book);
 const fileOf = (book) => (isKhata(book) ? path.join(DATA_DIR, 'khata', `${book}.json`) : FILE);
 
@@ -126,7 +147,11 @@ export function save(db) {
   cache.set(book, db);
   if (usePg) {
     // the latest copy is written at the moment the write runs
-    return serial(() => q('insert into khatas (book, data, updated_at) values ($1, $2, now()) on conflict (book) do update set data = excluded.data, updated_at = now()', [book, JSON.stringify(cache.get(book))])).then((r) => { onSaved(book); return r; });
+    return serial(() => q('insert into khatas (book, data, updated_at) values ($1, $2, now()) on conflict (book) do update set data = excluded.data, updated_at = now()', [book, JSON.stringify(cache.get(book))]))
+      // this write sent the latest copy: Postgres and memory agree again
+      .then((r) => { stale.delete(book); onSaved(book); return r; })
+      // the change is only in memory: read the khata again from Postgres before it is used
+      .catch((e) => { stale.add(book); throw e; });
   }
   const file = fileOf(book);
   fs.mkdirSync(path.dirname(file), { recursive: true });

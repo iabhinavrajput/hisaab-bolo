@@ -15,7 +15,7 @@ export default function WorkerPhone({ ctx }) {
 
   async function onSpeech(text) {
     if (!w) return;
-    const q = ask.current?.wid === wid ? continueWorkerQuery(ask.current.q, text, today) : parseWorkerQuery(text, today);
+    const q = ask.current?.wid === wid ? continueWorkerQuery(ask.current.q, text, today, { self: w }) : parseWorkerQuery(text, today, { self: w });
     const waiting = q.intent === 'ask_date' || q.intent === 'ask_kind';
     ask.current = waiting ? { wid, q } : null;
     try {
@@ -28,7 +28,11 @@ export default function WorkerPhone({ ctx }) {
       setDb(r.state);
       const finished = await say(reply.text, speechLang(reply.lang));
       if (waiting && autoListen && finished !== false && ask.current) listenNow();
-    } catch (e) { toast(e.message); }
+    } catch (e) {
+      // said aloud in his language: he may not read the toast
+      const m = e.status === 404 ? ctx.t.linkBad : workerReply(db, w, 'sendFail', today).text;
+      toast(m); say(m, speechLang(w.language));
+    }
   }
 
   const listenNow = () => listen(onSpeech, { continuous: false, lang: speechLang(w?.language) });
@@ -42,12 +46,12 @@ export default function WorkerPhone({ ctx }) {
         </select>
       </label>}
       <div className="phone">
-        <div className="phone-top">💬 Hisaab Bolo · {w ? (w.nameHi || w.name) : ''}</div>
+        <div className="phone-top">💬 Hisaab Bolo · {w ? (lang === 'en' ? w.name : w.nameHi || w.name) : ''}</div>
+        <MicButton voice={voice} t={t} size="small" label={t.askByVoice} onStart={listenNow} onText={onSpeech} />
         <Thread msgs={msgs} t={t} />
         <div className="phone-samples">
           {t.phoneSamples.map((s) => <button key={s} className="chip" onClick={() => onSpeech(s)}>🎤 {s}</button>)}
         </div>
-        <MicButton voice={voice} t={t} size="small" label={t.askByVoice} onStart={listenNow} onText={onSpeech} />
       </div>
     </div>
   );

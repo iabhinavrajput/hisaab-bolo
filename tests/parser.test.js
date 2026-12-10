@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDaily, parseAddWorker, detectIntent, tokenize, applyCorrection, parseAmount, isYes, resolvePlaceholder } from '../src/lib/parser.js';
+import { parseDaily, parseAddWorker, detectIntent, tokenize, applyCorrection, parseAmount, isYes, isNo, resolvePlaceholder } from '../src/lib/parser.js';
 import { parseWorkerQuery, continueWorkerQuery } from '../src/lib/worker.js';
 import { translit } from '../src/lib/translit.js';
 
@@ -152,10 +152,20 @@ test('AI parser: money without an amount is asked, not saved as zero', async () 
   const p = fromAI({ date_offset: 0, items: [
     { workerId: 'w3', status: 'full', advance: 0, payment: 0, needsAmount: 'advance' },
     { workerId: 'w4', status: 'half', advance: 500, payment: 0, needsAmount: 'advance' },
-  ] }, 'x', ws, '2026-11-28');
+  ] }, 'सुरेश को एडवांस दिया, पप्पू आधा दिन 500 एडवांस', ws, '2026-11-28');
   assert.equal(p.items.w3.needsAmount, 'advance');
   assert.equal(p.items.w4.needsAmount, null);
   assert.equal(p.items.w4.advance, 500);
+  // an amount or a person the AI made up is never written
+  const q = fromAI({ date_offset: 0, items: [
+    { workerId: 'w3', heardName: 'सुरेश', status: null, deduction: 500 },
+    { workerId: 'w4', heardName: 'पप्पू', status: 'full' },
+  ] }, 'सुरेश के रुपये काट लो', ws, '2026-11-28');
+  assert.equal(q.items.w3.deduction, 0);
+  assert.equal(q.items.w4, undefined);
+  // "paid" is a payment
+  const r = fromAI({ date_offset: 0, items: [{ workerId: 'w4', heardName: 'Pappu', advance: 2500 }] }, 'Paid Pappu two thousand five hundred', ws, '2026-11-28');
+  assert.equal(r.items.w4.payment, 2500);
 });
 
 // ---- real-life cases -------------------------------------------------------
@@ -261,4 +271,322 @@ test('voice: Android repeats of the same sentence are joined, not doubled', asyn
   f = addFinal(addFinal([], 'आज गोपाल आया'), 'सुरेश को 500 एडवांस');
   assert.deepEqual(f, ['आज गोपाल आया', 'सुरेश को 500 एडवांस']);
   assert.deepEqual(addFinal(['हां'], '  '), ['हां']);
+});
+
+// ---- from the multi-agent voice review (parser stress test and dialogue test) ----
+const crew2 = [
+  { id: 'ry', name: 'Ramesh Yadav', nameHi: 'रमेश यादव', rate: 550 }, { id: 'rk', name: 'Ramesh Kumar', nameHi: 'रमेश कुमार', rate: 500 },
+  { id: 'su', name: 'Suresh Pal', nameHi: 'सुरेश पाल', rate: 550 }, { id: 'pa', name: 'Pappu', nameHi: 'पप्पू', rate: 450 },
+  { id: 'mo', name: 'Mohan', nameHi: 'मोहन', rate: 500 }, { id: 'ka', name: 'Kamla Devi', nameHi: 'कमला देवी', rate: 450 },
+  { id: 'sl', name: 'Shyam Lal', nameHi: 'श्याम लाल', rate: 700 },
+];
+const T7 = '2026-12-07';
+const one = (text) => parseDaily(text, crew2, { today: T7 });
+
+test('review: similar names are different people, close ones are asked about', async () => {
+  const p = one('मोहन को 500 एडवांस सोहन को 300');
+  assert.equal(p.items.mo.advance, 500);
+  assert.equal(p.unknown[0].heard, 'सोहन');
+  assert.equal(p.items[p.unknown[0].key].advance, 300);
+  assert.equal(one('राकेश आया').unknown.length, 1); // not Ramesh
+  const { closestWorker } = await import('../src/lib/parser.js');
+  assert.equal(closestWorker('Prabhu', crew2)?.id, 'pa'); // Chrome wrote प्रभु for पप्पू: ask "did you mean Pappu?"
+  assert.equal(one('पप्पू आया').items.pa.status, 'full'); // spelling variants still match
+  assert.equal(one('कमला आई').items.ka.status, 'full');
+  assert.equal(one('यादव आया').items.ry.status, 'full'); // surname alone
+  assert.equal(one('शाम लाल आया').items.sl.status, 'full'); // Chrome wrote शाम for श्याम
+  assert.equal(one('कुमार वाला रमेश आया').items.rk.status, 'full');
+});
+
+test('review: numbers 21-99 and "X nahi Y"', () => {
+  assert.equal(parseAmount('तीन सौ पचहत्तर'), 375);
+  assert.equal(parseAmount('तेईस'), 23);
+  assert.equal(parseAmount('तीस'), 30);
+  assert.equal(parseAmount('दो हजार तीन सौ पैंतालीस'), 2345);
+  assert.equal(one('सुरेश को 300 नहीं 400 एडवांस').items.su.advance, 400);
+});
+
+test('review: attendance words people really use', () => {
+  const ex = one('कमला को छोड़कर सब आए');
+  assert.equal(ex.items.ka.status, 'absent');
+  assert.equal(ex.items.su.status, 'full');
+  assert.ok(Object.values(one('आज कोई नहीं आया').items).every((i) => i.status === 'absent'));
+  assert.equal(one('सुरेश एब्सेंट').items.su.status, 'absent');
+  assert.equal(one('सुरेश बीमार था').items.su.status, 'absent');
+  assert.equal(one('सुरेश दोपहर के बाद चला गया').items.su.status, 'half');
+  assert.equal(one('सुरेश जल्दी चला गया').items.su.status, 'half');
+  assert.equal(one('सुरेश अपने गांव गया').items.su.status, 'absent');
+  for (const t of ['सुरेश और पप्पू दोनों आए', 'सुरेश सीमेंट लेकर आया', 'सुरेश लेट आया']) assert.equal(one(t).unknown.length, 0, t);
+  assert.equal(detectIntent(tokenize('पप्पू की मजदूरी 600 रुपए कर दो'), { workers: crew2 }), 'set_rate');
+});
+
+test('review: yes and no the way people say them', () => {
+  for (const t of ['हो गया', 'हां ठीक है सेव कर दो', 'हां जी', 'ठीक है']) assert.ok(isYes(t), t);
+  for (const t of ['ना', 'रुको', 'नहीं', 'गलत है']) assert.ok(isNo(t), t);
+});
+
+test('review: only absences said means everyone else came; the day is always read back', async () => {
+  const { restOf, readbackText, rowsToSave } = await import('../src/lib/readback.js');
+  const { STR } = await import('../src/lib/i18n.js');
+  const db = { attendance: [] };
+  const p = one('आज सुरेश नहीं आया');
+  assert.equal(restOf(p, db).status, 'full');
+  assert.ok(rowsToSave(p, db).filter((r) => r.status === 'full').length === crew2.length - 1);
+  assert.ok(readbackText(p, crew2, STR.hi, 'hi', T7, db).includes('बाकी 6 लोग आए मानेंगे'));
+  assert.equal(restOf(one('आज सुरेश आया'), db).status, 'absent');
+  assert.ok(readbackText(one('आज सुरेश आया'), crew2, STR.hi, 'hi', T7, db).startsWith('आज सुरेश आया'));
+  assert.ok(readbackText(one('कल सुरेश नहीं आया'), crew2, STR.hi, 'hi', T7, db).includes('कल'));
+});
+
+test('review: worker side in Hindi and Bhojpuri', () => {
+  const k = (t) => { const q = parseWorkerQuery(t, T7); return q.intent === 'dispute' ? `dispute/${q.kind}` : q.intent; };
+  assert.equal(k('मेरी दिहाड़ी कितनी है'), 'rate');
+  assert.equal(k('मेरा हाथ कट गया'), 'dispute/injury');
+  assert.equal(k('मैं गिर गया'), 'dispute/injury');
+  assert.equal(k('मैं आज आया हूं'), 'status');
+  assert.equal(k('ए हफ्ता केतना दिन भइल'), 'days');
+  assert.equal(k('हम काल्ह आइल रहनी'), 'dispute/attendance');
+  assert.equal(k('हमरा पइसा ना मिलल'), 'dispute/payment');
+  assert.equal(k('हमरा 500 रुपया चाहीं'), 'dispute/advance_request');
+  assert.equal(continueWorkerQuery(parseWorkerQuery('मुझे शिकायत करनी है', T7), 'कुछ नहीं', T7).intent, 'cancelled');
+});
+
+// ---- English and Bhojpuri (from the language review agents) ----
+test('english: what people say is understood', () => {
+  const p = (t) => parseDaily(t, crew2, { today: T7 });
+  const ex = p('everyone came except Kamla');
+  assert.equal(ex.items.ka.status, 'absent');
+  assert.equal(ex.items.su.status, 'full');
+  assert.equal(p("Suresh didn't come today").items.su.status, 'absent');
+  assert.equal(p('Mohan came Pappu did not').items.pa.status, 'absent');
+  assert.equal(p('Suresh fifteen hundred advance').items.su.advance, 1500);
+  assert.equal(parseAmount('three hundred and fifty'), 350);
+  assert.equal(parseAmount('two fifty'), 250);
+  assert.equal(parseAmount('twenty five'), 25);
+  const d = p('Suresh came on 5th');
+  assert.equal(d.items.su.advance, 0);
+  assert.equal(d.date, '2026-12-05');
+  assert.equal(p('cut 100 from Suresh').items.su.deduction, 100);
+  assert.equal(p('Mohan came today give him 200 advance').items.mo.advance, 200);
+  assert.equal(p('Suresh 600 not 500 advance').items.su.advance, 600);
+  assert.equal(p('Suresh was sick').items.su.status, 'absent');
+  assert.equal(p('Pappu half an hour overtime').items.pa.otHours, 0.5);
+  assert.equal(p('day before yesterday Suresh came').date, '2026-12-05');
+  assert.ok(Object.values(p('nobody came today').items).every((i) => i.status === 'absent'));
+  assert.ok(Object.values(p('no work today because of rain').items).every((i) => i.status === 'closed'));
+  for (const t of ['Did Suresh come', 'Suresh was absent', 'both came']) assert.ok(!p(t).unknown.some((u) => ['did', 'was', 'both'].includes(u.name.toLowerCase())), t);
+  const intent = (t) => detectIntent(tokenize(t), { workers: crew2 });
+  assert.equal(intent('who did not come today'), 'ask_who');
+  assert.equal(intent("what is Pappu's balance"), 'ask_worker');
+  assert.equal(intent('how much does Pappu have left'), 'ask_worker');
+  assert.equal(intent('everyone has been paid'), 'all_paid');
+  assert.equal(intent('Pappu daily wage 600'), 'set_rate');
+  assert.equal(intent('Pappu left the job'), 'remove_worker');
+  assert.equal(intent('delete the last entry'), 'undo');
+  for (const t of ['yeah', 'correct', 'ok save it', 'go ahead']) assert.ok(isYes(t), t);
+  for (const t of ['wrong', 'not correct', 'stop', 'nope']) assert.ok(isNo(t), t);
+});
+
+test('english: worker side', () => {
+  const k = (t) => { const q = parseWorkerQuery(t, T7); return q.intent === 'dispute' ? `dispute/${q.kind}` : q.intent; };
+  assert.equal(k('how much is pending'), 'balance');
+  assert.equal(k('how many days this week'), 'days');
+  assert.equal(k('what is my rate'), 'rate');
+  assert.equal(k('when will I get paid'), 'payday');
+  assert.equal(k('I came on Monday too'), 'dispute/attendance');
+  assert.equal(k('I did not get my money'), 'dispute/payment');
+  assert.equal(k('I need 500 advance'), 'dispute/advance_request');
+  assert.equal(k('I got hurt'), 'dispute/injury');
+  assert.equal(k('my hand is cut'), 'dispute/injury');
+  assert.equal(k('I will not come tomorrow'), 'dispute/leave');
+  assert.equal(parseWorkerQuery('my rate is 600 not 500', T7).amount, 600);
+});
+
+test('bhojpuri: thekedar side', () => {
+  const p = (t) => parseDaily(t, crew2, { today: T7 });
+  assert.equal(p('सुरेश के दू सौ खर्चा दिहनी').items.su.advance, 200);
+  assert.equal(parseAmount('छव सौ'), 600);
+  assert.equal(parseAmount('अढ़ाई सौ'), 250);
+  assert.equal(parseAmount('दू हजार'), 2000);
+  const ex = p('कमला के छोड़ के सब आइल');
+  assert.equal(ex.items.ka.status, 'absent');
+  assert.equal(ex.items.su.status, 'full');
+  assert.notEqual(detectIntent(tokenize('कमला के छोड़ के सब आइल'), { workers: crew2 }), 'remove_worker');
+  assert.equal(p('सुरेश आज ना अइलें').items.su.status, 'absent');
+  assert.equal(p('सुरेश नइखे आइल').items.su.status, 'absent');
+  assert.equal(p('आज सब लोग आइल बा').unknown.length, 0);
+  assert.ok(Object.values(p('केहू ना आइल').items).every((i) => i.status === 'absent'));
+  assert.ok(Object.values(p('बरखा के चलते काम बंद रहल').items).every((i) => i.status === 'closed'));
+  assert.equal(p('सोमार के सुरेश आइल').date, '2026-11-30');
+  assert.equal(p('सुक के गोपाल आइल').date, '2026-12-04');
+  assert.equal(p('काल्हु सुरेश आइल').date, '2026-12-06');
+  assert.equal(p('पप्पू दुपहरिया ले रहल').items.pa.status, 'half');
+  assert.ok(isYes('हो गइल'));
+  assert.ok(isNo('नइखे'));
+  assert.equal(detectIntent(tokenize('सुरेश के पूरा हिसाब चुकता क दिहनी'), { workers: crew2 }), 'settle_one');
+  assert.equal(detectIntent(tokenize('आज के ना आइल'), { workers: crew2 }), 'ask_who');
+});
+
+test('bhojpuri: worker side and messages', async () => {
+  const k = (t) => { const q = parseWorkerQuery(t, T7); return q.intent === 'dispute' ? `dispute/${q.kind}` : q.intent; };
+  assert.equal(k('काल्ह हम पूरा दिन काम कइनी'), 'dispute/fullday');
+  assert.equal(k('काल्ह दू घंटा ओवरटाइम कइनी'), 'dispute/overtime');
+  assert.equal(k('हमार 100 रुपया काहे कटल'), 'dispute/deduction');
+  assert.equal(k('काल्ह हम ना आइब'), 'dispute/leave');
+  assert.equal(k('हमार रेट का बा'), 'rate');
+  assert.equal(k('हम आज आइल बानी'), 'status');
+  assert.equal(continueWorkerQuery(parseWorkerQuery('मुझे शिकायत करनी है', T7), 'रहे द', T7).intent, 'cancelled');
+  const { workerReply } = await import('../src/lib/ledger.js');
+  const w = { id: 'w', name: 'Pappu', nameHi: 'पप्पू', rate: 450, language: 'bho' };
+  const db = { attendance: [{ workerId: 'w', date: T7, status: 'half' }], money: [] };
+  assert.ok(workerReply(db, w, 'disputeOk', T7, { kind: 'attendance', date: T7 }).text.includes('मान गइलें'));
+  assert.ok(workerReply(db, w, 'days', T7).text.includes('आधा दिन'));
+  assert.ok(!/मेरा|मैं|किया था/.test(workerReply(db, w, 'help', T7).text));
+});
+
+test('a two-word new name is one person, and a name said alone is asked about', () => {
+  const p = parseDaily('राम रहीम आया', crew2, { today: T7 });
+  assert.equal(p.unknown.length, 1);
+  assert.equal(p.unknown[0].heard, 'राम रहीम');
+  assert.equal(p.items[p.unknown[0].key].status, 'full');
+  assert.equal(parseDaily('ram raheem aaya', crew2, { today: T7 }).unknown[0].name, 'Ram Rahim');
+  const two = parseDaily('राम और रहीम आए', crew2, { today: T7 });
+  assert.equal(two.unknown.length, 2); // "and" means two people
+  const alone = parseDaily('राम रहीम', crew2, { today: T7 });
+  assert.equal(alone.unknown[0].heard, 'राम रहीम');
+  assert.ok(alone.understood);
+  // a known worker next to a new name stays separate
+  const mix = parseDaily('पप्पू भोला आए', crew2, { today: T7 });
+  assert.equal(mix.items.pa.status, 'full');
+  assert.equal(mix.unknown[0].heard, 'भोला');
+  // "जोड़ो" is transliterated as "joro"
+  assert.equal(tokenize('जोड़ो')[0].k, 'joro');
+});
+
+test('audit fixes: dates, names, safe commands', () => {
+  const T = '2026-12-07'; // a Monday
+  // a short day name before "को" is the day, never a new worker
+  const m = parseDaily('मंगल को सुरेश आया था', workers, { today: T });
+  assert.equal(m.date, '2026-12-01');
+  assert.equal(m.unknown.length, 0);
+  // "आज नहीं कल": that "not" only fixes the day
+  const k = parseDaily('आज नहीं कल सुरेश आया', workers, { today: T });
+  assert.equal(k.date, '2026-12-06');
+  assert.equal(k.items.w2.status, 'full');
+  // two days in one entry: said in the read-back
+  assert.ok(parseDaily('कल सुरेश आया आज नहीं आया', workers, { today: T }).warnings.some((x) => x.code === 'two_dates'));
+  assert.equal(parseDaily('सुरेश 5/12 को आया', workers, { today: T }).date, '2026-12-05');
+  // Kamal is not Kamla Devi; Suresh Kumar is not Suresh Pal; "दोनों रमेश" is both
+  assert.equal(parseDaily('कमल आया', workers, { today: T }).items.w5, undefined);
+  assert.equal(parseDaily('सुरेश कुमार आया', workers, { today: T }).items.w2, undefined);
+  const both = parseDaily('दोनों रमेश आए', withTwoRamesh, { today: T });
+  assert.equal(both.items.w1.status, 'full');
+  assert.equal(both.items.w6.status, 'full');
+  // Bhojpuri nickname and numbers; "राम दास" is a name, not ₹10
+  assert.equal(parseDaily('पप्पुआ ना आइल', workers, { today: T }).items.w3.status, 'absent');
+  assert.equal(parseAmount('बाइस सौ'), 2200);
+  assert.deepEqual(parseDaily('राम दास आया', workers, { today: T }).unknown.map((u) => u.name), ['Ram Das']);
+  // "एक मिनट" is not ₹1; "सुरेश को एडवांस नहीं दिया" asks nothing
+  assert.equal(parseAmount('एक मिनट रुको'), null);
+  assert.equal(parseDaily('सुरेश को एडवांस नहीं दिया', workers, { today: T }).items.w2?.needsAmount ?? null, null);
+  // questions and "not" never pay anyone; cancel words are a no
+  const d = (s, screen = 'today') => detectIntent(tokenize(s), { screen, workers });
+  assert.equal(d('क्या सबका हिसाब हो गया'), 'daily');
+  assert.equal(d('सबको पैसा नहीं दिया'), 'daily');
+  assert.equal(d('सबका पेमेंट हो गया'), 'all_paid');
+  assert.equal(d('सुरेश का हिसाब चुकता नहीं हुआ'), 'daily');
+  assert.equal(d('पप्पू का पेमेंट हो गया', 'settle'), 'settle_one');
+  assert.equal(d('Pappu wapas aaya'), 'daily');
+  assert.equal(d('पिछली एंट्री हटा दो'), 'undo');
+  assert.equal(d('क्या पप्पू को 500 दिए थे'), 'ask_worker');
+  assert.equal(isYes('रद्द करो'), false);
+  assert.equal(isNo('रद्द करो'), true);
+  assert.equal(isNo('रहे दीं'), true);
+});
+
+test('audit fixes: worker side', () => {
+  const T = '2026-12-07';
+  const me = { self: { name: 'Ramesh Yadav' } };
+  assert.equal(parseWorkerQuery('सुरेश का कितना बाकी है', T, me).intent, 'other_worker');
+  assert.equal(parseWorkerQuery('अरे बता ना कितना बाकी है मेरा', T, me).intent, 'balance');
+  assert.equal(parseWorkerQuery('मैं कल आऊंगा', T, me).intent, 'noted');
+  const leave = parseWorkerQuery('परसों गांव जाना है', T, me);
+  assert.equal(leave.kind, 'leave');
+  assert.equal(leave.date, '2026-12-09');
+  const fix = parseWorkerQuery('मैं आज नहीं कल आया था', T, me);
+  assert.equal(fix.kind, 'attendance');
+  assert.equal(fix.date, '2026-12-06');
+  assert.equal(parseWorkerQuery('हमार अंगुरी कट गइल', T, me).kind, 'injury');
+  assert.equal(parseWorkerQuery('पेमेंट कहिया मिली', T, me).intent, 'payday');
+  const ask = parseWorkerQuery('मेरा हिसाब गलत है', T, me);
+  assert.equal(continueWorkerQuery(ask, 'एडवांस', T, me).kind, 'advance');
+  assert.equal(continueWorkerQuery(parseWorkerQuery('मेरी हाजिरी गलत है', T, me), 'छोड़िए', T, me).intent, 'cancelled');
+});
+
+test('audit fixes: give (दे) is not a day, from <name>, Bhojpuri "आ"', () => {
+  const T = '2026-12-07';
+  const crew = [...workers, { id: 'w7', name: 'Salim', nameHi: 'सलीम', rate: 500 }];
+  for (const s of ['सुरेश को 500 दे दिया', 'सुरेश के पाँच सौ दे देनी', 'Suresh ko 500 de diya']) assert.equal(parseDaily(s, crew, { today: T }).items.w2.advance, 500, s);
+  assert.equal(parseDaily('सुरेश हाफ डे', crew, { today: T }).items.w2.status, 'half');
+  assert.equal(parseDaily('Salim did double shift, cut 100 rupees from Suresh', crew, { today: T }).items.w2.deduction, 100);
+  assert.equal(parseDaily('Salim ko two and a half thousand advance', crew, { today: T }).items.w7.advance, 2500);
+  assert.equal(parseDaily('Salim worked till lunch', crew, { today: T }).items.w7.status, 'half');
+  assert.deepEqual(parseDaily('आज मुकेश आ सलीम आइल', crew, { today: T }).unknown.map((u) => u.name), ['Mukesh']);
+  assert.equal(parseDaily('सुरेश सुबह 9 बजे आया शाम 6 बजे गया', crew, { today: T }).items.w2.status, 'full');
+  assert.equal(parseDaily('सुरेश 2 बजे चला गया', crew, { today: T }).items.w2.status, 'half');
+  assert.equal(detectIntent(tokenize('सलीम के कै दिन भइल'), { workers: crew }), 'ask_worker');
+  assert.equal(detectIntent(tokenize('गोपाल का कितना बाकी है'), { workers: crew }), 'ask_worker');
+});
+
+test('real Chrome speech: how it writes numbers, overtime and names', () => {
+  const T = '2026-12-07';
+  const crew = [...workers, { id: 'w7', name: 'Mohan', nameHi: 'मोहन', rate: 500 }, { id: 'w8', name: 'Gopal', nameHi: 'गोपाल', rate: 500 }];
+  const p = (s) => parseDaily(s, crew, { today: T });
+  assert.equal(p('पप्पू को7:30 सौ एडवांस').items.w3.advance, 750);
+  assert.equal(p('पप्पू को साढ़े 7 सौ एडवांस').items.w3.advance, 750);
+  const seven = p('सुरेश को सात सौ दिए');
+  assert.equal(seven.date, T); // सात is 700, not Saturday
+  assert.equal(seven.items.w2.advance, 700);
+  assert.equal(p('Gopal ko ful payment 3000500').items.w8.payment, 3500);
+  assert.equal(p('गोपाल को 5 सो रुपए दिए').items.w8.advance, 500);
+  const ot = p('मोहन ने 2 घंटे और टाइम किया');
+  assert.equal(ot.items.w7.status, 'full');
+  assert.equal(ot.items.w7.otHours, 2);
+  assert.equal(p('श्यामलाल आया').items.w4.status, 'full');
+  assert.equal(p('मोहन आज न आईलैंड').items.w7.status, 'absent');
+  assert.equal(p('cal Pappu nahin aaya tha').date, '2026-12-06');
+  assert.equal(parseAmount('7:30'), 750);
+  assert.equal(p('गोपाल को फुल पेमेंट कर दिया 3500').items.w8.payment, 3500);
+});
+
+test('a second "बाकी सब आए" keeps the half days saved earlier that day', async () => {
+  const { rowsToSave } = await import('../src/lib/readback.js');
+  const T = '2026-12-07';
+  const db = { workers, money: [], attendance: [{ workerId: 'w2', date: T, status: 'half' }, { workerId: 'w3', date: T, status: 'half' }] };
+  const rows = rowsToSave(parseDaily('बाकी सब आए', workers, { today: T }), db);
+  assert.equal(rows.some((r) => r.workerId === 'w2' || r.workerId === 'w3'), false);
+  assert.ok(rows.some((r) => r.workerId === 'w1' && r.status === 'full'));
+  // named only for money: his saved half day stays, the ₹500 is added
+  const pa = rowsToSave(parseDaily('सब आए पप्पू को 500 एडवांस', workers, { today: T }), db).find((r) => r.workerId === 'w3');
+  assert.equal(pa.status, undefined);
+  assert.equal(pa.advance, 500);
+  // named with a status: that is a real change
+  assert.equal(rowsToSave(parseDaily('सब आए पप्पू भी पूरा दिन', workers, { today: T }), db).find((r) => r.workerId === 'w3').status, 'full');
+  // "everyone else came" is the rest, not a worker named "Else"
+  assert.equal(parseDaily('Everyone else came', workers, { today: T }).unknown.length, 0);
+});
+
+test('disputes by voice: a "not" is read with what it belongs to', async () => {
+  const { decideDispute } = await import('../src/lib/disputeVoice.js');
+  const d = (s, k = 'attendance') => decideDispute(s, k).action;
+  for (const s of ['कोई बात नहीं मान लो', 'मान लो झूठ नहीं बोल रहा', 'he is not lying, he came', 'no problem, accept it', 'हाँ उसने एडवांस नहीं लिया', 'मंजूर है', 'that is true, he came']) assert.equal(d(s), 'accept', s);
+  for (const s of ['मंजूर नहीं', 'सही नहीं है', 'I do not agree', 'not true', 'हम ना मानब', 'मना कर दो', 'नहीं', 'he is lying']) assert.equal(d(s), 'reject', s);
+  assert.equal(d('yes I did not give him the advance', 'advance'), 'accept');
+  assert.equal(d('पता नहीं'), 'ask');
+  assert.equal(d('नहीं', 'injury'), 'seenOnly');
+  assert.equal(decideDispute('पांच सौ नहीं तीन सौ दे दो', 'advance_request').amount, 300);
+  // the thekedar defending his entry, or denying the day, is a no
+  for (const [s2, k] of [['बिल्कुल नहीं', 'attendance'], ['आधा दिन भी नहीं', 'attendance'], ['मैंने पैसे दे दिए थे', 'payment'], ['सही काटा था', 'deduction'], ['500 ही मिलेगा', 'rate'], ['हाँ वो नहीं आया था', 'attendance'], ['हाँ उस दिन छुट्टी पर था', 'attendance'], ['अभी नहीं', 'advance_request'], ['he did not come', 'attendance']]) assert.equal(d(s2, k), 'reject', s2);
+  assert.equal(decideDispute('नहीं आधा दिन था', 'attendance').half, true);
+  assert.equal(d('हां वो सही बोल रहा है एडवांस नहीं दिया था', 'advance'), 'accept');
 });

@@ -37,7 +37,7 @@ export default function Settings({ ctx }) {
         <label className="check"><input type="checkbox" checked={db.settings.autoMessages} onChange={toggleMsgs} /> {t.autoMessages}</label>
         <label className="check"><input type="checkbox" checked={autoListen} onChange={(e) => setAutoListen(e.target.checked)} /> {t.autoListen}</label>
         <p><b>{t.ai}:</b> {db.ai?.enabled ? t.aiOn : t.aiOff}</p>
-        <p className="muted-text">Speech-to-text: {sttSupported ? 'Web Speech API ✓' : '✗ (use Chrome / Edge)'} · Text-to-speech: {ttsSupported ? '✓' : '✗'} · Hindi voice: {hiVoice} · Data: {db.storage === 'postgres' ? 'Postgres' : 'JSON files'}</p>
+        <p className="muted-text">{lang === 'en' ? 'Speech-to-text' : 'आवाज़ पहचान'}: {sttSupported ? 'Web Speech API ✓' : (lang === 'en' ? '✗ (use Chrome / Edge)' : '✗ (Chrome या Edge खोलें)')} · {lang === 'en' ? 'Text-to-speech' : 'बोलकर सुनाना'}: {ttsSupported ? '✓' : '✗'} · {lang === 'en' ? 'Hindi voice' : 'हिंदी आवाज़'}: {hiVoice} · {lang === 'en' ? 'Data' : 'डेटा'}: {db.storage === 'postgres' ? 'Postgres' : (lang === 'en' ? 'JSON files' : 'JSON फ़ाइलें')}</p>
         {inDemo && <button className="btn ghost" onClick={reset}>↺ {t.reset}</button>}
         {db.account && <p className="muted-text">{db.account.name} · {db.account.phone}</p>}
         {db.account && <button className="btn ghost" onClick={logout}>{t.login.logout}</button>}

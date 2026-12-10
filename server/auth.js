@@ -76,23 +76,25 @@ const publicAccount = (a) => ({ name: a.name, phone: a.phone, book: a.book });
 
 export async function signup({ name, phone, pin, claimBook, bookExists }) {
   const d = db();
-  name = String(name || '').trim().slice(0, 60);
+  if (typeof name !== 'string' || typeof phone !== 'string') return { error: 'name and phone required' };
+  name = Array.from(String(name || '').replace(/\u0000/g, '').toWellFormed().replace(/\uFFFD/g, '').trim()).slice(0, 60).join('');
   if (!name) return { error: 'name required' };
-  if (!validPhone(phone)) return { error: 'phone must be 10 digits' };
+  if (!validPhone(phone)) return { error: 'phone must be 10 digits starting with 6-9' };
   if (!validPin(pin)) return { error: 'PIN must be 4 to 6 digits' };
-  if (d.accounts[phone]) return { error: 'this phone is already registered', code: 409 };
+  if (Object.hasOwn(d.accounts, phone)) return { error: 'this phone is already registered', code: 409 };
   // keep the khata this browser already started, if nobody owns it
   const book = /^k_[0-9a-f]{16}$/.test(claimBook || '') && bookExists(claimBook) && !ownerOf(claimBook) ? claimBook : newBook();
   const salt = crypto.randomBytes(16).toString('hex');
   const a = { name, phone, salt, pin: hashPin(pin, salt), book, fails: 0, lockedUntil: 0, createdAt: new Date().toISOString() };
   d.accounts[phone] = a;
-  return startSession(a, putAccount(a));
+  try { return await startSession(a, putAccount(a)); } catch (e) { delete d.accounts[phone]; throw e; } // a failed save leaves no half account
 }
 
 export async function login({ phone, pin }) {
-  const a = db().accounts[String(phone || '')];
+  const p = String(phone || '');
+  const a = Object.hasOwn(db().accounts, p) ? db().accounts[p] : null;
   const now = Date.now();
-  if (!a) return { error: 'wrong phone or PIN', code: 401 };
+  if (!a) { hashPin(String(pin || ''), 'x'.repeat(32)); return { error: 'wrong phone or PIN', code: 401 }; } // same time as a real check
   if (a.lockedUntil > now) return { error: 'too many tries, wait 15 minutes', code: 429 };
   const ok = crypto.timingSafeEqual(Buffer.from(hashPin(pin, a.salt), 'hex'), Buffer.from(a.pin, 'hex'));
   if (!ok) {
@@ -118,10 +120,12 @@ export async function logout(t) {
 }
 
 // A private link for one worker: opens only his own hisaab.
-export async function linkFor(book, workerId) {
+export async function linkFor(book, workerId, { renew = false } = {}) {
   const d = db();
   const found = Object.entries(d.links).find(([, l]) => l.book === book && l.workerId === workerId);
-  if (found) return found[0];
+  if (found && !renew) return found[0];
+  // a new link: the old one (maybe forwarded to someone else) stops working
+  for (const [t, l] of Object.entries(d.links)) if (l.book === book && l.workerId === workerId) { delete d.links[t]; await persist(['delete from worker_links where token = $1', [t]]); }
   const t = crypto.randomBytes(12).toString('hex');
   d.links[t] = { book, workerId, createdAt: new Date().toISOString() };
   await persist(['insert into worker_links (token, book, worker_id, created_at) values ($1,$2,$3,$4)', [t, book, workerId, d.links[t].createdAt]]);
