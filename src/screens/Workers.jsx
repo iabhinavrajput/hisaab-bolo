@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react';
-import { weekSummary, formatINR, balance, yearDays, attendanceOn } from '../lib/ledger.js';
+import Icon from '../components/Icon.jsx';
+import { weekSummary, formatINR, balance, yearDays, dayText } from '../lib/ledger.js';
+import { workerMoney } from '../lib/insights.js';
+import { MonthCalendar, MoneyBar } from '../components/Charts.jsx';
 import { api } from '../lib/api.js';
 import { errorText } from '../lib/i18n.js';
 import { waLink } from './Messages.jsx';
 
 export default function Workers({ ctx }) {
-  const { db, t, lang, today, setDb, toast, goTab } = ctx;
-  const [open, setOpen] = useState(null);
+  const { db, t, lang, today, setDb, toast, goTab, pending, clearPending } = ctx;
+  const [open, setOpen] = useState(pending?.open || null); // opened from the Summary list
+  useEffect(() => { if (pending) clearPending(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [cert, setCert] = useState(null);
   const [adding, setAdding] = useState(false);
   const nm = (w) => (lang === 'en' ? w.name : w.nameHi || w.name);
@@ -19,8 +23,8 @@ export default function Workers({ ctx }) {
       <div className="row between">
         <h2>{t.workers} ({workers.length})</h2>
         <div className="row">
-          <button className="btn small" onClick={() => goTab('today', { listen: true })}>🎤 {t.addWorkerVoice}</button>
-          <button className="btn small ghost" onClick={() => setAdding(!adding)}>+ {t.addWorker}</button>
+          <button className="btn small" onClick={() => goTab('today', { listen: true })}><Icon name="mic" /> {t.addWorkerVoice}</button>
+          <button className="btn small ghost" onClick={() => setAdding(!adding)}><Icon name="plus" /> {t.addWorker}</button>
         </div>
       </div>
       {adding && <AddForm t={t} toast={toast} setDb={setDb} onDone={() => setAdding(false)} />}
@@ -78,11 +82,6 @@ function Detail({ ctx, w, onCert }) {
   const makeLink = async (renew = false) => {
     try { const r = await api('POST', `/api/workers/${w.id}/link`, { renew }); setLink(`${window.location.origin}/w/${r.token}`); } catch (e) { toast(errorText(t, ctx.lang, e)); }
   };
-  const month = today.slice(0, 7);
-  const first = new Date(month + '-01T12:00:00');
-  const daysInMonth = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
-  const lead = (first.getDay() + 6) % 7;
-  const cells = [...Array(lead).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`)];
   const money = db.money.filter((m) => m.workerId === w.id).slice(-6).reverse();
 
   const saveField = async (patch) => {
@@ -92,24 +91,18 @@ function Detail({ ctx, w, onCert }) {
 
   return (
     <div className="detail">
-      <h4>{t.calendar}</h4>
-      <div className="cal">
-        {(ctx.lang === 'en' ? ['M', 'T', 'W', 'T ', 'F', 'S', 'S '] : ['सो', 'मं', 'बु', 'गु', 'शु', 'श', 'र']).map((d) => <span key={d} className="dow">{d}</span>)}
-        {cells.map((d, i) => {
-          if (!d) return <span key={i} />;
-          const a = attendanceOn(db, w.id, d);
-          return <span key={d} className={`day ${a ? a.status : ''} ${d === today ? 'today' : ''}`} title={a ? t.status[a.status] : ''}>{Number(d.slice(8))}{a?.extra ? '+' : ''}</span>;
-        })}
-      </div>
+      <h4>{t.calendar} <small className="muted-text">· {t.viz.tapDay}</small></h4>
+      <MonthCalendar db={db} worker={w} today={today} lang={lang} t={t} onDay={(d) => ctx.say(dayText(db, w, d, lang === 'en' ? 'en' : 'hi'))} />
+      <MoneyBar m={workerMoney(db, w, 'all', today)} t={t} />
       <div className="row wrap">
         <label className="inline">{t.rate} ₹<input inputMode="numeric" value={rate} onChange={(e) => setRate(e.target.value.replace(/\D/g, ''))} onBlur={() => Number(rate) !== w.rate && saveField({ rate: Number(rate) })} /></label>
         <label className="inline">{t.language}<select value={w.language} onChange={(e) => saveField({ language: e.target.value })}>{Object.entries(t.langs).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
         <label className="inline">{t.phone}<input inputMode="numeric" maxLength={10} defaultValue={w.phone || ''} key={w.phone || ''} onBlur={(e) => { const v = e.target.value.replace(/\D/g, ''); if (v !== (w.phone || '')) saveField({ phone: v }); }} /></label>
-        <button className="btn small ghost" onClick={() => { if (window.confirm(t.confirmRemoveTap(ctx.lang === 'en' ? w.name : w.nameHi || w.name))) saveField({ inactive: true }); }}>✗ {t.removeWorker}</button>
+        <button className="btn small ghost" onClick={() => { if (window.confirm(t.confirmRemoveTap(ctx.lang === 'en' ? w.name : w.nameHi || w.name))) saveField({ inactive: true }); }}><Icon name="removeUser" /> {t.removeWorker}</button>
       </div>
       <div className="row wrap">
-        {!link && <button className="btn small" onClick={() => makeLink(false)}>🔗 {t.login.makeLink}</button>}
-        {link && <button className="btn small ghost" onClick={() => makeLink(true)}>↻ {t.newLink}</button>}
+        {!link && <button className="btn small" onClick={() => makeLink(false)}><Icon name="link" /> {t.login.makeLink}</button>}
+        {link && <button className="btn small ghost" onClick={() => makeLink(true)}><Icon name="renew" /> {t.newLink}</button>}
         {link && <a className="btn small primary" href={waLink(w.phone, t.login.linkText(lang === 'en' ? w.name : w.nameHi || w.name, link))} target="_blank" rel="noreferrer">WhatsApp</a>}
         {link && <input className="linkbox" readOnly value={link} onFocus={(e) => e.target.select()} />}
       </div>
@@ -120,7 +113,7 @@ function Detail({ ctx, w, onCert }) {
       )}
       <div className="row">
         <span>{t.totalDue}: <b>{formatINR(Math.max(0, balance(db, w)))}</b></span>
-        <button className="btn small" onClick={onCert}>📄 {t.certificate}</button>
+        <button className="btn small" onClick={onCert}><Icon name="doc" /> {t.certificate}</button>
       </div>
     </div>
   );
@@ -137,7 +130,7 @@ function Certificate({ ctx, w, onClose }) {
   }).filter((x) => x.full || x.half);
   return (
     <div className="screen cert">
-      <div className="no-print row between"><button className="btn ghost" onClick={onClose}>← {t.close}</button><button className="btn primary" onClick={() => window.print()}>🖨 {t.print}</button></div>
+      <div className="no-print row between"><button className="btn ghost" onClick={onClose}><Icon name="back" /> {t.close}</button><button className="btn primary" onClick={() => window.print()}><Icon name="print" /> {t.print}</button></div>
       <article className="cert-paper">
         <h2>{t.certTitle}</h2>
         <p className="big">{t.certBody(lang === 'en' ? w.name : w.nameHi || w.name, year, days)}</p>

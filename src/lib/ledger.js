@@ -80,6 +80,11 @@ const displayName = (w, lang) => (lang === 'en' ? w.name.split(' ')[0] : (w.name
 
 const T = {
   hi: {
+    when: { week: 'इस हफ्ते', month: 'इस महीने', all: 'अब तक' },
+    sumDays: (n, w, d, e) => `${n} जी, ${w} आपने ${d === 'आधा' ? 'आधा दिन' : `${d} दिन`} काम किया, ${e} की मज़दूरी बनी।`,
+    sumGot: (p, a) => (p && a ? `${p} का भुगतान मिला और ${a} एडवांस लिया।` : p ? `${p} का भुगतान मिला।` : a ? `${a} एडवांस लिया।` : 'कोई पैसा नहीं मिला।'),
+    sumDue: (b) => `अभी ठेकेदार जी पर आपका ${b} बाकी है।`, sumOwes: (o) => `आपने ${o} ज़्यादा ले लिया है, यह अगली मज़दूरी से कटेगा।`, sumClear: 'आपका हिसाब साफ़ है, कुछ बाकी नहीं।',
+    dayWords: { full: 'पूरा दिन', half: 'आधा दिन', absent: 'छुट्टी', closed: 'काम बंद', none: 'कुछ नहीं लिखा' }, openClaim: 'इस दिन की शिकायत भेजी हुई है।',
     saved: (n, when) => `${n} जी, ${when} का हिसाब लिख लिया।`,
     today: 'आज', on: (d) => d,
     full: 'पूरा दिन लगा।', half: 'आधा दिन लगा।', absent: 'छुट्टी लगी है।', closed: 'काम बंद था।',
@@ -124,6 +129,11 @@ const T = {
     slip: (n, p, d, b) => `${n} जी, आपको ${p} का भुगतान हो गया। इस हफ्ते ${d} दिन। ${b ? `अभी ${b} बाकी है।` : 'अब कुछ बाकी नहीं।'}`,
   },
   bho: {
+    when: { week: 'ए हफ्ता', month: 'ए महीना', all: 'अब तक' },
+    sumDays: (n, w, d, e) => `${n} जी, ${w} रउआ ${d === 'आधा' ? 'आधा दिन' : `${d} दिन`} काम कइलीं, ${e} के मजूरी बनल।`,
+    sumGot: (p, a) => (p && a ? `${p} के भुगतान मिलल अउरी ${a} एडवांस लिहलीं।` : p ? `${p} के भुगतान मिलल।` : a ? `${a} एडवांस लिहलीं।` : 'कवनो पइसा नइखे मिलल।'),
+    sumDue: (b) => `अबहीं ठेकेदार जी पर राउर ${b} बाकी बा।`, sumOwes: (o) => `रउआ ${o} बेसी ले लेले बानी, ई अगिला मजूरी से कटी।`, sumClear: 'राउर हिसाब साफ बा, कुछ बाकी नइखे।',
+    dayWords: { full: 'पूरा दिन', half: 'आधा दिन', absent: 'छुट्टी', closed: 'काम बंद', none: 'कुछ नइखे लिखल' }, openClaim: 'ए दिन के शिकायत भेजल बा।',
     saved: (n, when) => `${n} जी, ${when} के हिसाब लिखा गइल।`,
     today: 'आज', on: (d) => d,
     full: 'पूरा दिन लागल।', half: 'आधा दिन लागल।', absent: 'छुट्टी लागल बा।', closed: 'काम बंद रहल।',
@@ -168,48 +178,53 @@ const T = {
     slip: (n, p, d, b) => `${n} जी, रउआ के ${p} के भुगतान हो गइल। ए हफ्ता ${d} दिन। ${b ? `अबहीं ${b} बाकी बा।` : 'अब कुछ बाकी नइखे।'}`,
   },
   en: {
-    saved: (n, when) => `${n} ji, ${when === 'आज' ? "today's" : when} record is saved.`,
+    when: { week: 'this week', month: 'this month', all: 'so far' },
+    sumDays: (n, w, d, e) => `${n}, ${w} you worked ${d} ${d === '1' ? 'day' : 'days'} and earned ${e}.`,
+    sumGot: (p, a) => (p && a ? `You were paid ${p} and took ${a} advance.` : p ? `You were paid ${p}.` : a ? `You took ${a} advance.` : 'No money was given.'),
+    sumDue: (b) => `The contractor still owes you ${b}.`, sumOwes: (o) => `You took ${o} more than you earned; it will be cut from your next wages.`, sumClear: 'Your account is clear. Nothing is due.',
+    dayWords: { full: 'full day', half: 'half day', absent: 'absent', closed: 'work closed', none: 'nothing written' }, openClaim: 'A complaint for this day is open.',
+    saved: (n, when) => `${n}, ${when === 'आज' ? "today's" : when} record is saved.`,
     today: 'आज', on: (d) => d,
     full: 'Full day.', half: 'Half day.', absent: 'Marked absent.', closed: 'Work was closed.',
     ot: (h) => `${h} ${h === '1' ? 'hour' : 'hours'} overtime added.`, extra: (x) => `${x} extra ${x === '1' ? 'day' : 'day'} added.`, cut: (a) => `${a} was deducted.`,
     kinds: { attendance: 'attendance', fullday: 'full day', overtime: 'overtime', advance: 'advance', deduction: 'deduction', payment: 'payment', rate: 'daily rate', advance_request: 'advance', leave: 'leave', injury: 'injury', general: '' },
-    sent: (n, k) => `${n} ji, your ${k} message has been sent to the thekedar.`,
-    injury: (n) => `${n} ji, your injury has been reported to the thekedar. If it is serious, call 112 now.`,
-    okHalf: (n, d) => `${n} ji, the thekedar agreed. ${d} is now counted as a half day.`,
-    okOt: (n, h) => `${n} ji, the thekedar agreed. ${h} ${h === '1' ? 'hour' : 'hours'} overtime added.`,
-    okCredit: (n, a) => `${n} ji, the thekedar agreed. ${a} has been added back to your account.`,
-    okRate: (n, a) => `${n} ji, the thekedar agreed. Your daily rate is ${a} from this week.`,
-    okAdvance: (n, a) => `${n} ji, you have been given ${a} advance.`,
-    okPlain: (n, k) => `${n} ji, the thekedar agreed to your ${k} message.`,
-    no: (n, k) => `${n} ji, the thekedar did not agree to your ${k} message. Please speak to the thekedar.`,
-    alreadyFull: (n, d) => `${n} ji, ${d} is already marked as a full day.`,
-    isHalf: (n, d) => `${n} ji, ${d} is marked as a half day. If you worked the full day, say: I worked the full day.`,
-    alreadyOpen: (n) => `${n} ji, this was already sent. Waiting for the reply.`,
+    sent: (n, k) => `${n}, your ${k} message has been sent to the contractor.`,
+    injury: (n) => `${n}, your injury has been reported to the contractor. If it is serious, call 112 now.`,
+    okHalf: (n, d) => `${n}, the contractor agreed. ${d} is now counted as a half day.`,
+    okOt: (n, h) => `${n}, the contractor agreed. ${h} ${h === '1' ? 'hour' : 'hours'} overtime added.`,
+    okCredit: (n, a) => `${n}, the contractor agreed. ${a} has been added back to your account.`,
+    okRate: (n, a) => `${n}, the contractor agreed. Your daily rate is ${a} from this week.`,
+    okAdvance: (n, a) => `${n}, you have been given ${a} advance.`,
+    okPlain: (n, k) => `${n}, the contractor agreed to your ${k} message.`,
+    no: (n, k) => `${n}, the contractor did not agree to your ${k} message. Please speak to the contractor.`,
+    alreadyFull: (n, d) => `${n}, ${d} is already marked as a full day.`,
+    isHalf: (n, d) => `${n}, ${d} is marked as a half day. If you worked the full day, say: I worked the full day.`,
+    alreadyOpen: (n) => `${n}, this was already sent. Waiting for the reply.`,
     askDate: 'Which day? Say yesterday, Monday, or the 25th.',
     askKind: 'What is the complaint about? Attendance, advance, payment, rate or overtime?',
-    help: (n) => `${n} ji, you can ask: how much is due to me? Or say: I came yesterday too.`,
+    help: (n) => `${n}, you can ask: how much is due to me? Or say: I came yesterday too.`,
     cancelled: 'Okay, cancelled.',
-    sendFail: 'That did not go through. Please try again in a while, or speak to the thekedar.',
-    rate: (n, a) => `${n} ji, your daily rate is ${a}.`,
-    payday: (n, b) => `${n} ji, payday is Saturday. ${b} is due to you now.`,
-    month: (n, d) => `${n} ji, you worked ${d} ${d === '1' ? 'day' : 'days'} this month.`,
-    noEntry: (n, d) => `${n} ji, attendance for ${d} has not been written yet.`,
-    status: (n, d, s) => `${n} ji, ${d}: ${s}`,
+    sendFail: 'That did not go through. Please try again in a while, or speak to the contractor.',
+    rate: (n, a) => `${n}, your daily rate is ${a}.`,
+    payday: (n, b) => `${n}, payday is Saturday. ${b} is due to you now.`,
+    month: (n, d) => `${n}, you worked ${d} ${d === '1' ? 'day' : 'days'} this month.`,
+    noEntry: (n, d) => `${n}, attendance for ${d} has not been written yet.`,
+    status: (n, d, s) => `${n}, ${d}: ${s}`,
     adv: (a) => `You got ${a} advance.`, paid: (a) => `You were paid ${a}.`,
     week: (d, a, b, o, last) => `${last ? 'That week' : 'This week'}: ${d} ${String(d) === '1' ? 'day' : 'days'}, ${a} advance. ${o ? `You took ${o} more than you earned; it will be cut from your next wages.` : `Total due ${b}.`}`,
-    balance: (n, d, a, b) => `${n} ji, this week you worked ${d} ${d === '1' ? 'day' : 'days'} and took ${a} advance. Total due to you: ${b}.`,
-    days: (n, d, f, h) => `${n} ji, this week you worked ${d} ${d === '1' ? 'day' : 'days'}${h && f ? `: ${f} full and ${h} half ${h === 1 ? 'day' : 'days'}` : ''}.`,
-    owes: (n, d, a, o) => `${n} ji, this week you worked ${d} ${d === '1' ? 'day' : 'days'} and took ${a} advance. You took ${o} more than you earned; it will be cut from your next wages.`,
+    balance: (n, d, a, b) => `${n}, this week you worked ${d} ${d === '1' ? 'day' : 'days'} and took ${a} advance. Total due to you: ${b}.`,
+    days: (n, d, f, h) => `${n}, this week you worked ${d} ${d === '1' ? 'day' : 'days'}${h && f ? `: ${f} full and ${h} half ${h === 1 ? 'day' : 'days'}` : ''}.`,
+    owes: (n, d, a, o) => `${n}, this week you worked ${d} ${d === '1' ? 'day' : 'days'} and took ${a} advance. You took ${o} more than you earned; it will be cut from your next wages.`,
     owesNow: (o) => `${o} was paid extra; it will be cut from the next wages.`,
-    otherWorker: (n) => `${n} ji, you can only ask about your own account. Ask the thekedar about others.`,
-    noted: (n) => `${n} ji, okay. Ask me anything about your account.`,
-    otWeek: (n, h) => (h ? `${n} ji, ${h} ${h === '1' ? 'hour' : 'hours'} overtime this week.` : `${n} ji, no overtime this week.`),
-    seenMsg: (n, k) => `${n} ji, the thekedar has seen your ${k} message.`,
-    advance: (n, a) => `${n} ji, you have taken ${a} advance this week.`,
-    dispute: (n) => `${n} ji, your message has been sent to the thekedar.`,
-    disputeOk: (n, d) => `${n} ji, the thekedar agreed. ${d} is now counted as a full day.`,
-    disputeNo: (n, d) => `${n} ji, as per the thekedar you were absent on ${d}. Please speak to him.`,
-    slip: (n, p, d, b) => `${n} ji, you have been paid ${p}. ${d} ${d === '1' ? 'day' : 'days'} this week. ${b ? `${b} is still due.` : 'Nothing is due now.'}`,
+    otherWorker: (n) => `${n}, you can only ask about your own account. Ask the contractor about others.`,
+    noted: (n) => `${n}, okay. Ask me anything about your account.`,
+    otWeek: (n, h) => (h ? `${n}, ${h} ${h === '1' ? 'hour' : 'hours'} overtime this week.` : `${n}, no overtime this week.`),
+    seenMsg: (n, k) => `${n}, the contractor has seen your ${k} message.`,
+    advance: (n, a) => `${n}, you have taken ${a} advance this week.`,
+    dispute: (n) => `${n}, your message has been sent to the contractor.`,
+    disputeOk: (n, d) => `${n}, the contractor agreed. ${d} is now counted as a full day.`,
+    disputeNo: (n, d) => `${n}, as per the contractor you were absent on ${d}. Please speak to him.`,
+    slip: (n, p, d, b) => `${n}, you have been paid ${p}. ${d} ${d === '1' ? 'day' : 'days'} this week. ${b ? `${b} is still due.` : 'Nothing is due now.'}`,
   },
 };
 
@@ -262,7 +277,8 @@ export function workerReply(db, worker, intent, today = todayISO(), extra = {}) 
   const n = displayName(worker, lang);
   const w = weekSummary(db, worker, today);
   let text;
-  if (intent === 'days') text = t.days(n, fmtDays(w.days, lang), w.full, w.half);
+  if (intent === 'summary') text = summaryText(db, worker, extra.period || 'all', today);
+  else if (intent === 'days') text = t.days(n, fmtDays(w.days, lang), w.full, w.half);
   else if (intent === 'advance') text = t.advance(n, formatINR(w.advance));
   else if (['dispute', 'disputeOk', 'disputeNo'].includes(intent)) text = disputeText(t, n, intent, extra, lang);
   else if (intent === 'ask_date') text = t.askDate;
@@ -289,3 +305,32 @@ export function workerReply(db, worker, intent, today = todayISO(), extra = {}) 
 }
 
 export const speechLang = (lang) => (lang === 'en' ? 'en-IN' : 'hi-IN');
+
+// The whole account in three short sentences, in the worker's language: days and wages, money got, what is left.
+export function summaryText(db, worker, period = 'all', today = todayISO(), lang = langOf(worker)) {
+  const t = T[lang] || T.hi;
+  const n = displayName(worker, lang);
+  const from = period === 'week' ? weekStart(today) : period === 'month' ? `${today.slice(0, 7)}-01` : '0000-01-01';
+  const to = period === 'week' ? weekEnd(today) : period === 'month' ? `${today.slice(0, 7)}-31` : '9999-12-31';
+  const s = summary(db, worker, from, to);
+  const bal = balance(db, worker);
+  const parts = [t.sumDays(n, t.when[period], fmtDays(s.days, lang), formatINR(s.earned + s.credit)), t.sumGot(s.payment ? formatINR(s.payment) : '', s.advance ? formatINR(s.advance) : '')];
+  parts.push(bal > 0 ? t.sumDue(formatINR(bal)) : bal < 0 ? t.sumOwes(formatINR(-bal)) : t.sumClear);
+  return parts.join(' ').replace(/\s{2,}/g, ' ');
+}
+
+// One calendar day said aloud: "15 नवंबर: पूरा दिन। ₹300 एडवांस मिला।"
+export function dayText(db, worker, date, lang = langOf(worker)) {
+  const t = T[lang] || T.hi;
+  const a = attendanceOn(db, worker.id, date);
+  const parts = [`${prettyDate(date, lang)}: ${t.dayWords[a?.status || 'none']}।`.replace(/।$/, lang === 'en' ? '.' : '।')];
+  if (a?.otHours) parts.push(t.ot(fmtDays(a.otHours, lang)));
+  else if (a?.extra) parts.push(t.extra(fmtDays(a.extra, lang)));
+  for (const m of db.money.filter((x) => x.workerId === worker.id && x.date === date)) {
+    if (m.type === 'advance') parts.push(t.adv(formatINR(m.amount)));
+    else if (m.type === 'payment') parts.push(t.paid(formatINR(m.amount)));
+    else if (m.type === 'deduction') parts.push(t.cut(formatINR(m.amount)));
+  }
+  if ((db.disputes || []).some((d) => d.workerId === worker.id && d.date === date && d.status === 'open')) parts.push(t.openClaim);
+  return parts.join(' ');
+}

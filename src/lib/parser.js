@@ -1,3 +1,4 @@
+
 // Rule-based parser for spoken Hindi / Hinglish / Bhojpuri wage entries.
 // Works with no API key. Input can be Devanagari (Chrome hi-IN output) or Roman.
 //
@@ -306,9 +307,27 @@ export function namedWorker(tokens, workers) {
   return m.workerId ? { workerId: m.workerId } : { ambiguous: m.ambiguous, heard: m.heard };
 }
 
+// "पूरा हिसाब बताओ", "कितना देना बाकी है", "summary", "अब तक कितना दिया": the contractor's whole picture
+function summaryAsk(ks, tokens) {
+  const any = (list) => ks.some((k) => list.includes(k));
+  const amount = tokens.some((t, i) => { const n = readNumber(tokens, i); return n && n.value >= 10; });
+  if (amount || any(['hafte', 'hafta', 'hapta', 'week', 'weekly'])) return false;
+  if (any(['summary', 'samri', 'sumri', 'samari', 'report', 'riport', 'saransh', 'overview'])) return true;
+  const hisab = any(['hisab', 'hisaab', 'account']);
+  const doneWords = any(['ho', 'gaya', 'gayi', 'kar', 'karo', 'kardo', 'kiya', 'chukta', 'chukata', 'saf', 'saaf', 'clear', 'settle', 'paid', 'do', 'de', 'dedo']);
+  if (hisab && any(['pura', 'poora', 'pure', 'sara', 'saara', 'sare', 'kul', 'total', 'full', 'whole', 'sabka', 'sabke']) && !doneWords) return true;
+  if (hisab && any(['sunao', 'sunaiye', 'sunaie', 'suna', 'sunado'])) return true;
+  const howMuch = any(['kitna', 'kitne', 'kitni', 'ketna']) || (ks.includes('how') && ks.includes('much'));
+  if (howMuch && any(['dena', 'dene', 'owe', 'chukana'])) return true;
+  if (howMuch && any(['baki', 'bakaya', 'due']) && any(['mere', 'mera', 'mujh', 'mujhpe', 'upar', 'hamare', 'hamar', 'i', 'me'])) return true;
+  if (howMuch && any(['kul', 'total']) || (howMuch && ks.includes('ab') && ks.includes('tak'))) return any(['diya', 'diye', 'di', 'gaya', 'gaye', 'paid', 'given', 'paisa', 'paise', 'kharch', 'spent']);
+  return false;
+}
+
 export function detectIntent(tokens, { screen, workers } = {}) {
   const ks = tokens.map((t) => t.k);
   const has = (s) => ks.some((k) => s.has(k));
+  if (screen !== 'settle' && summaryAsk(ks, tokens) && !(workers && namedWorker(tokens, workers)?.workerId)) return 'summary';
   if (workers) {
     const named = namedWorker(tokens, workers);
     const amount = tokens.some((t, i) => { const n = readNumber(tokens, i); return n && n.value >= 50; });

@@ -123,10 +123,15 @@ export const prettyDay = (iso, today, lang) => {
 //   only absences said    -> the rest came ("Suresh nahi aaya" means everyone else did)
 export function restOf(parse, db) {
   const said = parse.order.map((k) => parse.items[k].status).filter(Boolean);
-  if (!said.length || said.every((x) => x === 'closed')) return { status: null, ids: [] };
   const joinedBy = (id) => { const w = db.workers?.find((x) => x.id === id); return !w?.createdAt || w.createdAt.slice(0, 10) <= parse.date; };
-  const ids = parse.unmentioned.filter((id) => joinedBy(id) && !db.attendance.some((a) => a.workerId === id && a.date === parse.date));
-  return { status: said.every((x) => x === 'absent') ? 'full' : 'absent', ids };
+  const ids = () => parse.unmentioned.filter((id) => joinedBy(id) && !db.attendance.some((a) => a.workerId === id && a.date === parse.date));
+  // the AI said what the sentence meant for the people not named
+  if (parse.source === 'ai' && parse.rest !== undefined) {
+    if (!parse.rest || (said.length && said.every((x) => x === 'closed'))) return { status: null, ids: [] };
+    return { status: parse.rest, ids: ids() };
+  }
+  if (!said.length || said.every((x) => x === 'closed')) return { status: null, ids: [] };
+  return { status: said.every((x) => x === 'absent') ? 'full' : 'absent', ids: ids() };
 }
 
 export const absentees = (parse, db) => { const r = restOf(parse, db); return r.status === 'absent' ? r.ids : []; };

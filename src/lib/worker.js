@@ -29,7 +29,7 @@ const W = {
 };
 
 // Questions the app can answer straight away.
-const QUESTIONS = new Set(['balance', 'days', 'month_days', 'advance', 'rate', 'payday', 'status', 'overtime_q']);
+const QUESTIONS = new Set(['summary', 'balance', 'days', 'month_days', 'advance', 'rate', 'payday', 'status', 'overtime_q']);
 // Kinds that are useless without a day.
 const NEEDS_DATE = new Set(['attendance', 'fullday', 'overtime']);
 
@@ -151,6 +151,9 @@ export function parseWorkerQuery(text, today = new Date().toISOString().slice(0,
   // "परसों गांव जाना है"
   if (ks.some((k) => ['jana', 'jaana', 'jaib', 'jayenge', 'jaenge'].includes(k)) && ks.some((k) => ['ganv', 'gaon', 'gaanv', 'ganve', 'gaanve', 'ghar', 'ghare', 'shadi', 'shaadi', 'bahar'].includes(k)) && !ks.some((k) => ['tha', 'thi', 'the', 'gaya', 'gayi', 'gail'].includes(k))) return leave();
 
+  // "मेरा पूरा हिसाब बताओ", "महीने का हिसाब", "हिसाब सुनाओ": everything at once (days, wages, money got, what is left)
+  if (ks.some((k) => ['hisab', 'hisaab', 'account', 'summary', 'samri', 'report', 'riport'].includes(k)) && !wrong && !neg && !amount
+    && (ks.some((k) => ['pura', 'poora', 'pure', 'sara', 'saara', 'sare', 'sab', 'kul', 'full', 'whole', 'total', 'summary', 'samri', 'report', 'riport', 'sunao', 'sunaiye', 'sunaie', 'suna', 'sunain', 'sunai'].includes(k)) || has(W.month))) return r('summary', { period: has(W.month) ? 'month' : 'all' });
   // "मुझे हिसाब चाहिए": the balance, not money
   if (has(W.want) && ks.some((k) => ['hisaab', 'hisab', 'parchi'].includes(k)) && !amount && !has(KW.advance)) return r('balance');
   if (has(W.want) && (has(KW.advance) || has(W.money) || amount)) return dispute('advance_request');

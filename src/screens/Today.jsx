@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import MicButton from '../components/MicButton.jsx';
+import Icon, { StatusIcon } from '../components/Icon.jsx';
 import { understand } from '../lib/understand.js';
+import { think, toDraft, draftForAI, saidNumbers } from '../lib/brain.js';
+import { stopSpeaking, whenQuiet } from '../lib/voice.js';
 import { KW, readNumber, detectIntent, namedWorker, findDate, tokenize, parseAddWorker, parseDaily, applyCorrection, resolvePlaceholder, dropPlaceholder, isYes, isNo, parseAmount, nameLike } from '../lib/parser.js';
 import { questionsFor, readbackText, rowsToSave, restOf, prettyDay } from '../lib/readback.js';
 import { soundsLike, closeName } from '../lib/translit.js';
@@ -23,6 +26,8 @@ const WEEKDAY_WORD = /^(som|mangal|mangar|budh|guru|bife|bihfe|shukra|sukra|shan
 
 export default function Today({ ctx }) {
   const { db, t, lang, today, voice, say, listen, toast, setDb, goTab, aiEnabled, autoListen } = ctx;
+  // A button tapped instead of speaking: stop listening for the spoken answer and stop talking
+  const quiet = () => { voice.cancel(); stopSpeaking(); };
   // an unsaved entry survives a tab change or a reload (same day only)
   // only for the same khata and day, and only if every person in it is still in this khata
   const [parse, setParse] = useState(() => {
@@ -35,6 +40,12 @@ export default function Today({ ctx }) {
   });
   useEffect(() => { try { if (parse) sessionStorage.setItem('hb_draft', JSON.stringify({ p: parse, savedOn: today, book: currentBook() })); else sessionStorage.removeItem('hb_draft'); } catch { /* private mode */ } }, [parse, today]);
   const [addDraft, setAddDraft] = useState(null);
+  const hadReview = useRef(false);
+  useEffect(() => {
+    const open = Boolean(parse || addDraft);
+    if (hadReview.current && !open) voice.cancel(); // back on the home screen: the mic is off
+    hadReview.current = open;
+  }, [parse, addDraft]); // eslint-disable-line react-hooks/exhaustive-deps
   const [cmd, setCmd] = useState(null); // a spoken command waiting for yes/no
   const cmdRef = useRef(null);
   cmdRef.current = cmd;
@@ -46,7 +57,7 @@ export default function Today({ ctx }) {
   addRef.current = addDraft;
 
   const workers = db.workers.filter((w) => !w.inactive);
-  const byId = (id) => db.workers.find((w) => w.id === id);
+  const byId = (id) => dbRef.current.workers.find((w) => w.id === id);
   const nm = (w) => (!w ? '?' : lang === 'en' ? w.name : w.nameHi || w.name);
 
   const questions = useMemo(() => (parse ? questionsFor(parse, db.workers, t, lang) : []), [parse, db.workers, t, lang]);
@@ -65,8 +76,205 @@ export default function Today({ ctx }) {
     if (autoListen && finished !== false) listen(onSpeech, { continuous: false });
   };
 
-  // ---- main voice handler ----------------------------------------------------
+  // ---- main voice handler: the AI reads every sentence first --------------------
+  // The model gets what was said and what the screen is doing, and answers with one action.
+  // If it cannot be reached (no key, no internet, quota), the built-in rules below answer instead.
   async function onSpeech(text, meta = {}) {
+    if (!aiEnabled) return onSpeechRules(text, meta);
+    setLowConf(null);
+    const p = parseRef.current;
+    const state = cmdRef.current ? 'confirm' : addRef.current ? 'add' : p ? 'review' : 'home';
+    const q = state === 'review' ? questionsFor(p, dbRef.current.workers, t, lang)[0] || null : null;
+    const context = {
+      state,
+      question: q && { type: q.type, text: q.text, key: q.key, options: q.options?.map((o) => ({ id: o.id, name: o.label })), name: q.name, heard: q.heard, suggest: q.suggest || null, moneyType: q.moneyType || null },
+      draft: p ? draftForAI(p, dbRef.current.workers) : null,
+      newWorker: addRef.current ? { name: addRef.current.name, nameHi: addRef.current.nameHi, rate: addRef.current.rate || null, phone: addRef.current.phone || '' } : null,
+      pendingCommand: cmdRef.current?.text || null,
+    };
+    setBusy(true);
+    const a = await think('today', text, context, today);
+    setBusy(false);
+    if (!a?.action) return onSpeechRules(text, meta); // AI not reachable: the backup reads it
+    return actOn(a, text, state, q);
+  }
+
+  const tellIt = (m) => { toast(m); return say(m); };
+  const validId = (id) => dbRef.current.workers.some((w) => w.id === id && !w.inactive);
+  // an amount the model gives must have been said (never one it made up)
+  const saidAmount = (a, text) => { const n = Math.round(Number(a?.amount ?? a?.rate) || 0); return n > 0 && saidNumbers(text).has(n) ? n : 0; };
+  const addLine = (x) => (lang === 'en'
+    ? `${x.name || '?'}, ${x.rate ? formatINR(x.rate) + ' a day' : 'rate not said'}. Correct?`
+    : `${x.nameHi || x.name || '?'}, ${x.rate ? x.rate + ' रुपए रोज़' : 'मज़दूरी नहीं बताई'}। सही है?`);
+
+  // ---- any question, and many tasks in one sentence -------------------------------
+  const QUESTION = ['ask', 'ask_worker', 'ask_who'];
+  const okDate = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(d || '') && d <= today ? d : today);
+  // "सबसे ज़्यादा किसका बाकी है?": the app adds it all up, the AI reads the numbers and answers in words
+  async function answerQuestion(question) {
+    setBusy(true);
+    const r = await think('ask', question, { lang: lang === 'en' ? 'en' : 'hi' }, today);
+    setBusy(false);
+    return tellIt(typeof r?.answer === 'string' && r.answer.trim() ? r.answer.trim().slice(0, 600) : t.notUnderstood);
+  }
+  function answerOnly(s, text) {
+    if (s.action === 'ask') return answerQuestion(String(s.question || text).slice(0, 300));
+    if (s.action === 'ask_who') return whoCame(okDate(s.date), Boolean(s.absent));
+    const cands = (s.candidates || []).filter(validId);
+    if (!validId(s.workerId) && cands.length > 1) return tellIt(`${t.whichOne(nm(byId(cands[0])).split(' ')[0])} ${t.fullName}`);
+    return validId(s.workerId) ? aboutWorker(byId(s.workerId)) : tellIt(t.notUnderstood);
+  }
+  // what the app was asking before a side question, asked again
+  const askAgain = (state, q) => (state === 'confirm' ? cmdRef.current?.text : state === 'add' ? (addRef.current?.rate ? addLine(addRef.current) : t.newRate(lang === 'en' ? addRef.current?.name : addRef.current?.nameHi || addRef.current?.name)) : state === 'review' && parseRef.current ? promptFor(parseRef.current) : null);
+  // "Ramesh aaya, Pappu ko 500 advance, aur Suresh ka kitna baaki hai?": questions are answered first,
+  // then the first task starts; the rest wait until that one is finished (saved, added or cancelled)
+  const queueRef = useRef([]);
+  const queueText = useRef('');
+  async function runMulti(a, text, state, q) {
+    const steps = (Array.isArray(a.steps) ? a.steps : []).filter((x) => x && typeof x === 'object' && typeof x.action === 'string' && x.action !== 'multi').slice(0, 6);
+    if (!steps.length) return tellIt(t.notUnderstood);
+    const asks = steps.filter((x) => QUESTION.includes(x.action));
+    const away = ['summary', 'settle', 'all_paid', 'settle_one']; // these open another tab: last
+    const acts = [...steps.filter((x) => !QUESTION.includes(x.action) && !away.includes(x.action)), ...steps.filter((x) => away.includes(x.action)).slice(0, 1)];
+    for (const x of asks) await answerOnly(x, text); // eslint-disable-line no-await-in-loop
+    if (!acts.length) { const again = askAgain(state, q); return again ? askAndListen(again) : undefined; }
+    queueRef.current = acts.slice(1);
+    queueText.current = text;
+    return actOn(acts[0], text, state, q);
+  }
+  // the next waiting task starts once the screen is free and the app has finished speaking
+  useEffect(() => {
+    if (parse || addDraft || cmd || busy || !queueRef.current.length) return undefined;
+    let gone = false;
+    whenQuiet().then(() => setTimeout(() => {
+      if (gone || parseRef.current || addRef.current || cmdRef.current || !queueRef.current.length) return;
+      const next = queueRef.current.shift();
+      actOn(next, queueText.current, 'home', null);
+    }, 400));
+    return () => { gone = true; };
+  }, [parse, addDraft, cmd, busy]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function actOn(a, text, state, q) {
+    const A = a.action;
+    if (A === 'multi') return runMulti(a, text, state, q);
+    if (A === 'ask') { await answerQuestion(String(a.question || text).slice(0, 300)); const again = askAgain(state, q); return again ? askAndListen(again) : undefined; }
+    if (A === 'wait') return askAndListen(t.waitOk);
+    if (state === 'confirm') {
+      if (A === 'yes' || (cmdRef.current.undo && A === 'undo')) return runCmd();
+      if (A === 'no' || A === 'cancel') { setCmd(null); return say(t.cancelled); }
+      if (A !== 'entry') return askAndListen(cmdRef.current.text);
+      setCmd(null); cmdRef.current = null; // "आज सलीम आया": an entry, not an answer
+      return startEntry(a, text);
+    }
+    if (state === 'add') return addReplyAI(a, text);
+    if (state === 'review') return reviewReplyAI(a, text, q);
+    if (A === 'entry') return startEntry(a, text);
+    if (A === 'add_worker') {
+      const r0 = saidAmount({ rate: a.rate }, text);
+      const d = { name: String(a.name || '').slice(0, 40), nameHi: String(a.nameHi || '').slice(0, 40), rate: validRate(r0) ? r0 : null, phone: /^[6-9]\d{9}$/.test(String(a.phone || '')) ? String(a.phone) : '', language: ['hi', 'bho', 'en'].includes(a.language) ? a.language : 'hi', transcript: text };
+      if (!d.name && !d.nameHi) return tellIt(t.notUnderstood);
+      if (!d.name) d.name = d.nameHi;
+      setAddDraft(d);
+      if (!d.rate) return askAndListen(t.newRate(lang === 'en' ? d.name : d.nameHi || d.name));
+      return askAndListen(addLine(d));
+    }
+    if (A === 'undo') { const c = { text: t.confirmUndo, undo: true }; setCmd(c); return askAndListen(c.text); }
+    if (A === 'summary') { goTab('report', { speak: true }); return; }
+    if (['settle', 'all_paid', 'settle_one'].includes(A)) { goTab('settle', text); return; }
+    if (A === 'ask_who') return whoCame(/^\d{4}-\d{2}-\d{2}$/.test(a.date || '') && a.date <= today ? a.date : today, Boolean(a.absent));
+    if (['ask_worker', 'set_rate', 'remove_worker'].includes(A)) {
+      const cands = (a.candidates || []).filter(validId);
+      if (!validId(a.workerId) && cands.length > 1) return tellIt(`${t.whichOne(nm(byId(cands[0])).split(' ')[0])} ${t.fullName}`);
+      const w = validId(a.workerId) && byId(a.workerId);
+      if (!w) return tellIt(t.notUnderstood);
+      if (A === 'ask_worker') return aboutWorker(w);
+      const rate = A === 'set_rate' ? Math.round(Number(a.rate) || 0) : 0;
+      if (A === 'set_rate' && !validRate(rate)) return tellIt(t.rateRange);
+      return confirmChange(A, w, rate);
+    }
+    return tellIt(t.notUnderstood);
+  }
+
+  function startEntry(a, text) {
+    const p = toDraft(a, dbRef.current.workers, today, text);
+    if (!p.understood && !p.unknown.length && !p.ambiguous.length) return tellIt(t.notUnderstood);
+    if (p.future) return tellIt(t.futureEntry); // "कल सुरेश आएगा": written on the day it happens
+    setParse(p);
+    return askAndListen(promptFor(p));
+  }
+
+  async function reviewReplyAI(a, text, q) {
+    const A = a.action;
+    const p = parseRef.current;
+    let next = p;
+    if (A === 'cancel') { setParse(null); return say(t.cancelled); }
+    if (A === 'ask_who') { await whoCame(/^\d{4}-\d{2}-\d{2}$/.test(a.date || '') ? a.date : p.date, Boolean(a.absent)); return askAndListen(promptFor(p)); }
+    if (A === 'ask_worker' && validId(a.workerId)) { await aboutWorker(byId(a.workerId)); return askAndListen(promptFor(p)); }
+    if (A === 'fix' || (A === 'entry' && !q)) {
+      next = toDraft(a, dbRef.current.workers, today, text, p);
+      if (next.future) return askAndListen(t.futureEntry);
+    } else if (q?.type === 'ambiguous') {
+      const ids = (a.workerIds || (a.workerId ? [a.workerId] : [])).filter((id) => q.options.some((o) => o.id === id));
+      if ((A === 'pick' || A === 'existing') && ids.length) {
+        next = resolvePlaceholder(p, q.key, ids[0]);
+        for (const id of ids.slice(1)) if (!next.items[id]) { next.items[id] = { ...next.items[ids[0]], key: id, workerId: id, advance: 0, payment: 0, deduction: 0 }; next.order.push(id); next.unmentioned = next.unmentioned.filter((x) => x !== id); }
+      } else if (['skip', 'no'].includes(A)) next = dropPlaceholder(p, q.key);
+      else return askAndListen(q.text);
+    } else if (q?.type === 'unknown') {
+      const id = a.workerId || a.workerIds?.[0];
+      if ((A === 'existing' || A === 'pick') && validId(id)) next = resolvePlaceholder(p, q.key, id);
+      else if (A === 'new_worker' || (A === 'yes' && !q.suggest)) return confirmUnknown(q, text, saidAmount(a, text));
+      else if (A === 'yes' && q.suggest) next = resolvePlaceholder(p, q.key, q.suggest); // "did you mean Pappu?" yes
+      else if (A === 'no' && q.suggest) { next = structuredClone(p); next.unknown.find((u) => u.key === q.key).noSuggest = true; }
+      else if (A === 'no' || A === 'skip') next = dropPlaceholder(p, q.key);
+      else return askAndListen(q.text);
+    } else if (q?.type === 'newRate') {
+      const rate = saidAmount(a, text);
+      if (validRate(rate)) return addUnknown(q, rate);
+      if (['no', 'skip'].includes(A)) next = dropPlaceholder(p, q.key);
+      else return askAndListen(rate ? t.rateRange : q.text);
+    } else if (q?.type === 'amount') {
+      const amt = saidAmount(a, text);
+      if (A === 'no') { next = structuredClone(p); next.items[q.key].needsAmount = null; } // "नहीं दिया": no money after all
+      else if (amt >= 10) { next = structuredClone(p); next.items[q.key][q.moneyType] = amt; next.items[q.key].needsAmount = null; }
+      else return askAndListen(q.text);
+    } else if (A === 'yes') return doSave(p);
+    else if (A === 'no') return askAndListen(lang === 'en' ? 'What should change? Please say it.' : 'क्या बदलना है? बोलिए।');
+    else return askAndListen(readbackText(p, dbRef.current.workers, t, lang, today, dbRef.current));
+    if (!next.order.length && !next.unknown.length && !next.ambiguous.length) { setParse(null); return say(t.cancelled); }
+    setParse(next);
+    return askAndListen(promptFor(next));
+  }
+
+  function addReplyAI(a, text) {
+    const d = addRef.current;
+    let A = a.action;
+    // "yes" to "Mohan, ₹600 a day. Correct?" sometimes comes back as the same worker again: that is a yes
+    const sameName = !a.name || String(a.name).toLowerCase() === String(d.name || '').toLowerCase();
+    if (sameName && (A === 'new_worker' || (A === 'add_worker' && !saidAmount(a, text)))) A = 'yes';
+    if (A === 'cancel' || A === 'no') { setAddDraft(null); return say(t.cancelled); }
+    const rate = saidAmount(a, text);
+    const phone = /^[6-9]\d{9}$/.test(String(a.phone || '')) ? String(a.phone) : '';
+    if (A === 'add_worker' && a.name && d.name && String(a.name).toLowerCase() !== d.name.toLowerCase()) {
+      const n = { name: String(a.name).slice(0, 40), nameHi: String(a.nameHi || '').slice(0, 40), rate: validRate(rate) ? rate : null, phone, language: ['hi', 'bho', 'en'].includes(a.language) ? a.language : 'hi', transcript: text };
+      setAddDraft(n);
+      const left = t.notAddedYet(lang === 'en' ? d.name : d.nameHi || d.name) + ' ';
+      return askAndListen(left + (n.rate ? addLine(n) : t.newRate(lang === 'en' ? n.name : n.nameHi || n.name)));
+    }
+    if (rate && !validRate(rate)) return askAndListen(t.rateRange);
+    if (['worker_edit', 'amount', 'add_worker'].includes(A) || (A === 'yes' && (rate || phone))) {
+      const n = { ...d, ...(rate ? { rate } : {}), ...(phone ? { phone } : {}), ...(A === 'worker_edit' && a.name ? { name: String(a.name).slice(0, 40) } : {}), ...(A === 'worker_edit' && a.nameHi ? { nameHi: String(a.nameHi).slice(0, 40) } : {}) };
+      setAddDraft(n);
+      if (A === 'yes' && n.rate) return doAddWorker(n);
+      return askAndListen(n.rate ? addLine(n) : t.newRate(lang === 'en' ? n.name : n.nameHi || n.name));
+    }
+    if (A === 'yes') return d.rate ? doAddWorker(d) : askAndListen(t.newRate(lang === 'en' ? d.name : d.nameHi || d.name));
+    return askAndListen(d.rate ? addLine(d) : t.newRate(lang === 'en' ? d.name : d.nameHi || d.name));
+  }
+
+  // ---- the backup: the built-in rules, used when the AI cannot be reached ----------
+  async function onSpeechRules(text, meta = {}) {
+    const workers = dbRef.current.workers.filter((w) => !w.inactive); // the list as it is now (a worker may have just been added)
     // A low "confidence" is not a reason to drop it: everything is read back before saving.
     setLowConf(null);
     if (waitOnly(text)) return askAndListen(t.waitOk); // "एक मिनट रुको": keep everything, listen again
@@ -92,6 +300,7 @@ export default function Today({ ctx }) {
       return askAndListen(line);
     }
     if (intent === 'undo') { const c = { text: t.confirmUndo, undo: true }; setCmd(c); return askAndListen(c.text); } // never removes without a yes
+    if (intent === 'summary') { goTab('report', { speak: true }); return; } // the picture, said aloud
     if (intent === 'settlement' || intent === 'all_paid' || intent === 'settle_one') {
       goTab('settle', text); // the Settle screen answers it (a total, or a yes/no before paying)
       return;
@@ -151,16 +360,32 @@ export default function Today({ ctx }) {
   }
 
   // Questions and commands about a worker. Changes always ask for a yes first.
+  function whoCame(day, away) {
+    const att = dbRef.current.attendance.filter((a) => a.date === day);
+    if (!att.length) return tellIt(t.noAtt);
+    const names = att.filter((a) => (away ? a.status === 'absent' : ['full', 'half'].includes(a.status))).map((a) => byId(a.workerId)).filter(Boolean).map(nm);
+    const dayWord = day === today ? (lang === 'en' ? 'today' : 'आज') : prettyDay(day, today, lang).replace(/ को$/, '');
+    return tellIt(away ? t.notCame(names, dayWord) : t.came(names, dayWord));
+  }
+  function aboutWorker(w) {
+    const s = weekSummary(dbRef.current, w, today);
+    return tellIt(t.workerSays(nm(w), s.days, formatINR(s.advance), formatINR(Math.max(0, s.balance))));
+  }
+  function confirmChange(intent, w, rate) {
+    const due = balance(db, w);
+    const c = intent === 'set_rate'
+      ? { text: t.confirmRate(nm(w), formatINR(rate)), id: w.id, patch: { rate } }
+      : { text: t.confirmRemove(nm(w), due > 0 ? formatINR(due) : ''), id: w.id, patch: { inactive: true } };
+    setCmd(c);
+    return askAndListen(c.text);
+  }
+
   function onCommand(intent, text) {
-    const tell = (m) => { toast(m); return say(m); };
+    const workers = dbRef.current.workers.filter((w) => !w.inactive); // the list as it is now (a worker may have just been added)
+    const tell = tellIt;
     if (intent === 'ask_who') {
       const day = findDate(tokenize(text), today, { workers }) || today;
-      const att = db.attendance.filter((a) => a.date === day);
-      if (!att.length) return tell(t.noAtt);
-      const away = tokenize(text).some((x) => KW.neg.has(x.k) || KW.absent.has(x.k) || x.k === 'no');
-      const names = att.filter((a) => (away ? a.status === 'absent' : ['full', 'half'].includes(a.status))).map((a) => byId(a.workerId)).filter(Boolean).map(nm);
-      const dayWord = day === today ? (lang === 'en' ? 'today' : 'आज') : prettyDay(day, today, lang).replace(/ को$/, '');
-      return tell(away ? t.notCame(names, dayWord) : t.came(names, dayWord));
+      return whoCame(day, tokenize(text).some((x) => KW.neg.has(x.k) || KW.absent.has(x.k) || x.k === 'no'));
     }
     const who = namedWorker(tokenize(text), workers);
     if (who?.ambiguous) return tell(`${t.whichOne(who.heard)} ${t.fullName}`);
@@ -169,21 +394,13 @@ export default function Today({ ctx }) {
       const nameTok = tokenize(text).find((x, i, a) => nameLike(x) && ['ka', 'ki', 'ke', 'ko', 's'].includes(a[i + 1]?.k));
       return tell(nameTok ? t.nameNotInList(nameTok.orig) : t.notUnderstood);
     }
-    if (intent === 'ask_worker') {
-      const s = weekSummary(db, w, today);
-      return tell(t.workerSays(nm(w), s.days, formatINR(s.advance), formatINR(Math.max(0, s.balance))));
-    }
-    const due = balance(db, w);
+    if (intent === 'ask_worker') return aboutWorker(w);
     let rate = parseAmount(text);
     // "दिहाड़ी 50 रुपये बढ़ा दो" / "50 कम कर दो": a change, not the new rate
     const rks = tokenize(text).map((x) => x.k);
     if (rate && rate < 300 && rks.some((k) => ['badha', 'barha', 'badhao', 'barhao', 'badhado', 'increase', 'raise', 'jyada', 'zyada'].includes(k))) rate = (w.rate || 0) + rate;
     else if (rate && rate < 300 && rks.some((k) => ['ghata', 'ghatao', 'ghatado', 'decrease', 'reduce'].includes(k) || (k === 'kam' && rks.includes('kar')))) rate = (w.rate || 0) - rate;
-    const c = intent === 'set_rate'
-      ? { text: t.confirmRate(nm(w), formatINR(rate)), id: w.id, patch: { rate } }
-      : { text: t.confirmRemove(nm(w), due > 0 ? formatINR(due) : ''), id: w.id, patch: { inactive: true } };
-    setCmd(c);
-    return askAndListen(c.text);
+    return confirmChange(intent, w, rate);
   }
 
   async function runCmd() {
@@ -197,8 +414,9 @@ export default function Today({ ctx }) {
   }
 
   async function onReviewReply(text) {
+    const workers = dbRef.current.workers.filter((w) => !w.inactive); // the list as it is now (a worker may have just been added)
     const p = parseRef.current;
-    const qs = questionsFor(p, db.workers, t, lang);
+    const qs = questionsFor(p, dbRef.current.workers, t, lang);
     const q = qs[0];
     let next = p;
     if (q?.type === 'ambiguous') {
@@ -323,7 +541,7 @@ export default function Today({ ctx }) {
         if (negKind && who?.workerId && next.items[who.workerId] && (['advance', 'payment'].some((f) => f !== negKind && next.items[who.workerId][f]) || !parseAmount(text))) { next.items[who.workerId][negKind] = 0; next.items[who.workerId].needsAmount = null; }
       }
       else if (isNo(text)) return askAndListen(lang === 'en' ? 'What should change? Please say it.' : 'क्या बदलना है? बोलिए।');
-      else return askAndListen(readbackText(p, db.workers, t, lang, today, db));
+      else return askAndListen(readbackText(p, dbRef.current.workers, t, lang, today, dbRef.current));
     }
     if (!next.order.length && !next.unknown.length && !next.ambiguous.length) { setParse(null); return say(t.cancelled); }
     setParse(next);
@@ -331,6 +549,7 @@ export default function Today({ ctx }) {
   }
 
   function onAddReply(text) {
+    const workers = dbRef.current.workers.filter((w) => !w.inactive); // the list as it is now (a worker may have just been added)
     const d = addRef.current;
     const toks = tokenize(text);
     const line = (x) => (lang === 'en'
@@ -370,10 +589,10 @@ export default function Today({ ctx }) {
   // "Haan" to a new name: someone who left and came back keeps his account;
   // anyone else is added only after the thekedar says the daily wage. Never a guess.
   const validRate = (r) => r >= 50 && r <= 10000;
-  const formerWorker = (q) => db.workers.find((w) => w.inactive && soundsLike(w.name.split(' ')[0], q.name));
-  function confirmUnknown(q, text = '') {
+  const formerWorker = (q) => dbRef.current.workers.find((w) => w.inactive && soundsLike(w.name.split(' ')[0], q.name));
+  function confirmUnknown(q, text = '', aiRate = 0) {
     if (formerWorker(q)) return addUnknown(q);
-    const said = parseAmount(text); // "haan, 600 roz"
+    const said = aiRate || parseAmount(text); // "haan, 600 roz"
     if (validRate(said)) return addUnknown(q, said);
     const n = structuredClone(parseRef.current);
     const u = n.unknown.find((x) => x.key === q.key);
@@ -405,6 +624,7 @@ export default function Today({ ctx }) {
   }
 
   async function doAddWorker(d) {
+    const workers = dbRef.current.workers.filter((w) => !w.inactive); // the list as it is now (a worker may have just been added)
     if (!d?.name || !d.rate) { askAndListen(lang === 'en' ? 'Please say name and daily rate.' : 'नाम और रोज़ की मज़दूरी बोलिए।'); return; }
     // a second रमेश without a surname could never be told apart by voice
     const first = (x) => x.split(' ')[0].toLowerCase();
@@ -421,9 +641,9 @@ export default function Today({ ctx }) {
   }
 
   async function doSave(p) {
-    const qs = questionsFor(p, db.workers, t, lang);
+    const qs = questionsFor(p, dbRef.current.workers, t, lang);
     if (qs.length) return askAndListen(qs[0].text);
-    const rows = rowsToSave(p, db);
+    const rows = rowsToSave(p, dbRef.current);
     if (!rows.length) { setParse(null); toast(t.nothingToSave); say(t.nothingToSave); return; }
     setBusy(true);
     try {
@@ -476,7 +696,7 @@ export default function Today({ ctx }) {
       {cmd && (
         <section className="question">
           <p>{cmd.text}</p>
-          <div className="row"><button className="btn primary" onClick={runCmd}>✓ {lang === 'en' ? 'Yes' : 'हाँ'}</button><button className="btn ghost" onClick={() => setCmd(null)}>{t.cancel}</button></div>
+          <div className="row"><button className="btn primary" onClick={runCmd}><Icon name="check" /> {lang === 'en' ? 'Yes' : 'हाँ'}</button><button className="btn ghost" onClick={() => setCmd(null)}>{t.cancel}</button></div>
         </section>
       )}
       {!parse && !addDraft && (
@@ -498,7 +718,7 @@ export default function Today({ ctx }) {
             <h3>{t.examplesTitle}</h3>
             {t.examples.map((ex) => <button key={ex} className="chip" onClick={() => onSpeech(ex)}>{ex}</button>)}
           </section>
-          <div className="row center"><button className="btn ghost" onClick={doUndo}>↶ {t.undo}</button></div>
+          <div className="row center"><button className="btn ghost" onClick={doUndo}><Icon name="undo" /> {t.undo}</button></div>
         </>
       )}
 
@@ -514,15 +734,35 @@ export default function Today({ ctx }) {
           </div>
           <MicButton voice={voice} t={t} size="small" label={t.replyMic} onStart={() => listen(onSpeech, { continuous: false })} onText={(x) => onSpeech(x)} busy={busy} />
           <div className="row">
-            <button className="btn primary big" onClick={() => doAddWorker(addDraft)}>✓ {t.add}</button>
-            <button className="btn ghost" onClick={() => setAddDraft(null)}>{t.cancel}</button>
+            <button className="btn primary big" onClick={() => { quiet(); doAddWorker(addDraft); }}><Icon name="check" /> {t.add}</button>
+            <button className="btn ghost" onClick={() => { quiet(); setAddDraft(null); }}>{t.cancel}</button>
           </div>
         </section>
       )}
 
       {parse && (
         <section className="review">
-          <div className="heard"><span>{t.heard}:</span> “{parse.text}” {parse.source === 'ai' && <em className="tag">AI</em>}</div>
+          <div className="heard"><span>{t.heard}:</span> “{parse.text}”</div>
+          {/* what was picked out of the sentence: each name mapped to a worker, each amount, the day */}
+          <div className="heard-ents" aria-label={t.viz.heardAs}>
+            <span className="ai-tag">{parse.source === 'ai' ? <><Icon name="ai" /> {t.viz.aiRead}</> : aiEnabled ? t.viz.backupRead : <Icon name="gear" />}</span>
+            <span className="ent date"><Icon name="calendar" /> {parse.date === today ? (lang === 'en' ? 'Today' : 'आज') : prettyDay(parse.date, today, lang).replace(/ को$/, '')}</span>
+            {parse.order.map((k) => {
+              const it = parse.items[k];
+              const w = it.workerId && byId(it.workerId);
+              const amb = parse.ambiguous.find((x) => x.key === k);
+              const unk = parse.unknown.find((x) => x.key === k);
+              const money = [['advance', 'coins'], ['payment', 'cash'], ['deduction', 'cut']].filter(([f]) => it[f]).map(([f, i]) => <span key={f}><Icon name={i} /> {formatINR(it[f])} </span>);
+              return (
+                <span key={k} className={`ent ${w ? 'person' : amb ? 'amb' : 'unknown'}`}>
+                  {w ? <><Icon name="worker" /> {nm(w)}</> : amb ? <><Icon name="question" /> {amb.heard}</> : <><Icon name="addUser" /> {unk?.heard || '?'}</>}
+                  {it.status && <small><StatusIcon status={it.status} /></small>}
+                  {money.length > 0 && <small>{money}</small>}
+                  {!w && <small>{amb ? `${amb.candidates.length}?` : t.viz.unknownName}</small>}
+                </span>
+              );
+            })}
+          </div>
           <div className="row between">
             <h2>{t.review}</h2>
             <label className="date">{t.date} <input type="date" value={parse.date} max={today} onChange={(e) => edit((n) => { n.date = e.target.value; })} /></label>
@@ -531,10 +771,10 @@ export default function Today({ ctx }) {
           {questions.length > 0 && (
             <div className="question">
               <p>{questions[0].text}</p>
-              {questions[0].type === 'ambiguous' && <div className="row wrap">{questions[0].options.map((o) => <button key={o.id} className="btn primary" onClick={() => { const n = resolvePlaceholder(parse, questions[0].key, o.id); setParse(n); askAndListen(promptFor(n)); }}>{o.label}</button>)}</div>}
-              {questions[0].type === 'unknown' && questions[0].suggest && <div className="row wrap"><button className="btn primary" onClick={() => { const n = resolvePlaceholder(parse, questions[0].key, questions[0].suggest); setParse(n); askAndListen(promptFor(n)); }}>{t.yesIs(questions[0].suggestName)}</button><button className="btn" onClick={() => confirmUnknown(questions[0])}>{t.newWorkerBtn}</button></div>}
-              {questions[0].type === 'unknown' && !questions[0].suggest && <div className="row"><button className="btn primary" onClick={() => confirmUnknown(questions[0])}>{t.addThem}</button><button className="btn ghost" onClick={() => { const n = dropPlaceholder(parse, questions[0].key); setParse(n); askAndListen(promptFor(n)); }}>{t.skip}</button></div>}
-              {questions[0].type === 'newRate' && <div className="row wrap"><AmountInput onDone={(v) => (validRate(v) ? addUnknown(questions[0], v) : toast(t.rateRange))} /><button className="btn ghost" onClick={() => { const n = dropPlaceholder(parse, questions[0].key); setParse(n); askAndListen(promptFor(n)); }}>{t.skip}</button></div>}
+              {questions[0].type === 'ambiguous' && <div className="row wrap">{questions[0].options.map((o) => <button key={o.id} className="btn primary" onClick={() => { quiet(); const n = resolvePlaceholder(parse, questions[0].key, o.id); setParse(n); askAndListen(promptFor(n)); }}>{o.label}</button>)}</div>}
+              {questions[0].type === 'unknown' && questions[0].suggest && <div className="row wrap"><button className="btn primary" onClick={() => { quiet(); const n = resolvePlaceholder(parse, questions[0].key, questions[0].suggest); setParse(n); askAndListen(promptFor(n)); }}>{t.yesIs(questions[0].suggestName)}</button><button className="btn" onClick={() => { quiet(); confirmUnknown(questions[0]); }}>{t.newWorkerBtn}</button></div>}
+              {questions[0].type === 'unknown' && !questions[0].suggest && <div className="row"><button className="btn primary" onClick={() => { quiet(); confirmUnknown(questions[0]); }}>{t.addThem}</button><button className="btn ghost" onClick={() => { quiet(); const n = dropPlaceholder(parse, questions[0].key); setParse(n); askAndListen(promptFor(n)); }}>{t.skip}</button></div>}
+              {questions[0].type === 'newRate' && <div className="row wrap"><AmountInput onDone={(v) => (validRate(v) ? addUnknown(questions[0], v) : toast(t.rateRange))} /><button className="btn ghost" onClick={() => { quiet(); const n = dropPlaceholder(parse, questions[0].key); setParse(n); askAndListen(promptFor(n)); }}>{t.skip}</button></div>}
               {questions[0].type === 'amount' && <AmountInput onDone={(v) => { const n = structuredClone(parse); n.items[questions[0].key][questions[0].moneyType] = v; n.items[questions[0].key].needsAmount = null; setParse(n); askAndListen(promptFor(n)); }} />}
             </div>
           )}
@@ -558,7 +798,7 @@ export default function Today({ ctx }) {
                   {it.otHours > 0 && <div className="flag soft">+ {it.otHours} {t.hours} {t.ot}</div>}
                   {it.extra > 0 && <div className="flag soft">+ {it.extra} {lang === 'en' ? 'hazri' : 'हाज़िरी'}</div>}
                   {it.deduction > 0 && <div className="flag">{t.deduction} {formatINR(it.deduction)}</div>}
-                  {warn && <div className="flag">⚠ {t.bigAdvance(label, formatINR(warn.amount))}</div>}
+                  {warn && <div className="flag"><Icon name="warn" /> {t.bigAdvance(label, formatINR(warn.amount))}</div>}
                   {it.guessedType && <div className="flag soft">{lang === 'en' ? 'Counted as advance' : 'एडवांस माना गया'}</div>}
                 </div>
               );
@@ -583,11 +823,11 @@ export default function Today({ ctx }) {
           <p className="hint">{t.yesNoHint}</p>
           <MicButton voice={voice} t={t} size="small" label={t.replyMic} onStart={() => listen(onSpeech, { continuous: false })} onText={(x) => onSpeech(x)} busy={busy} />
           <div className="row">
-            <button className="btn primary big" disabled={busy || questions.length > 0} onClick={() => doSave(parse)}>
-              ✓ {parse.warnings.some((x) => x.code === 'big_advance') ? t.saveAnyway : t.save}
+            <button className="btn primary big" disabled={busy || questions.length > 0} onClick={() => { quiet(); doSave(parse); }}>
+              <Icon name="check" /> {parse.warnings.some((x) => x.code === 'big_advance') ? t.saveAnyway : t.save}
             </button>
-            <button className="btn ghost" onClick={() => { setParse(null); startListening(); }}>{t.redo}</button>
-            <button className="btn ghost" onClick={() => setParse(null)}>{t.cancel}</button>
+            <button className="btn ghost" onClick={() => { quiet(); setParse(null); startListening(); }}>{t.redo}</button>
+            <button className="btn ghost" onClick={() => { quiet(); setParse(null); }}>{t.cancel}</button>
           </div>
           </div>
         </section>

@@ -1,10 +1,12 @@
 import { useRef, useState } from 'react';
 import MicButton from '../components/MicButton.jsx';
+import Icon from '../components/Icon.jsx';
 import { api } from '../lib/api.js';
 import { attendanceOn, formatINR } from '../lib/ledger.js';
 import { decideDispute } from '../lib/disputeVoice.js';
 import { errorText } from '../lib/i18n.js';
 import { isYes, isNo, parseAmount } from '../lib/parser.js';
+import { think, saidNumbers } from '../lib/brain.js';
 
 const NEEDS_AMOUNT = ['advance', 'deduction', 'rate', 'advance_request', 'payment'];
 const ONLY_SEEN = ['leave', 'injury', 'general'];
@@ -35,35 +37,52 @@ export default function Disputes({ ctx }) {
   // A voice answer is final for the worker, so it is read back first and done only on a yes
   const pendingRef = useRef(null);
   const askThenListen = async (m) => { toast(m); const done = await say(m); if (done !== false) listen(onSpeech, { continuous: false }); };
-  const onSpeech = (text) => {
+  // The AI reads the answer first (yes / no / an amount / what he decided); the rules are the backup.
+  const onSpeech = async (text) => {
     if (!firstOpen) return say(t.noDisputes);
     const p = pendingRef.current;
+    const mine = p && p.id === firstOpen.id;
+    let ai = null;
+    if (ctx.aiEnabled) {
+      ai = mine
+        ? await think('reply', text, { question: p.question || '', expect: p.askAmount ? ['amount', 'no'] : ['yes', 'no'] }, today)
+        : await think('dispute', text, { claim: { kind: firstOpen.kind || 'attendance', date: firstOpen.date, amount: firstOpen.amount || 0, hours: firstOpen.hours || 0, text: firstOpen.claim } }, today);
+    }
+    const said = saidNumbers(text);
+    const yes = ai ? ai.action === 'yes' : isYes(text);
+    const no = ai ? ['no', 'cancel'].includes(ai.action) : isNo(text);
+    const amountSaid = () => (ai ? (said.has(Math.round(Number(ai.amount) || 0)) ? Math.round(Number(ai.amount)) : 0) : parseAmount(text));
     if (p && p.id === firstOpen.id && p.askAmount) {
       // the answer to "कितने रुपये?"
-      const amt = parseAmount(text);
-      if (!amt || amt < 10) { if (isNo(text)) { pendingRef.current = null; toast(t.cancelled); return say(t.cancelled); } return askThenListen(t.howMuchClaim); }
-      pendingRef.current = { ...p, askAmount: false, extra: { ...p.extra, amount: amt } };
+      const amt = amountSaid();
+      if (!amt || amt < 10) { if (no) { pendingRef.current = null; toast(t.cancelled); return say(t.cancelled); } return askThenListen(t.howMuchClaim); }
       const w0 = db.workers.find((x) => x.id === firstOpen.workerId);
-      return askThenListen(t.confirmAccept(nm(w0), false, formatINR(amt)));
+      const q0 = t.confirmAccept(nm(w0), false, formatINR(amt));
+      pendingRef.current = { ...p, askAmount: false, extra: { ...p.extra, amount: amt }, question: q0 };
+      return askThenListen(q0);
     }
     if (p && p.id === firstOpen.id) {
       pendingRef.current = null;
       const needs = NEEDS_AMOUNT.includes(firstOpen.kind) && p.action === 'accept' && !p.extra.amount && !(Number(val(firstOpen)) > 0);
-      if (isYes(text) && needs) { pendingRef.current = { ...p, askAmount: true }; return askThenListen(t.howMuchClaim); }
-      if (isYes(text)) return answer(firstOpen, p.action, p.extra);
-      if (isNo(text)) { toast(t.cancelled); return say(t.cancelled); }
+      if (yes && needs) { pendingRef.current = { ...p, askAmount: true, question: t.howMuchClaim }; return askThenListen(t.howMuchClaim); }
+      if (yes) return answer(firstOpen, p.action, p.extra);
+      if (no) { toast(t.cancelled); return say(t.cancelled); }
+      ai = ctx.aiEnabled ? await think('dispute', text, { claim: { kind: firstOpen.kind || 'attendance', date: firstOpen.date, amount: firstOpen.amount || 0, hours: firstOpen.hours || 0, text: firstOpen.claim } }, today) : null;
     }
-    const d = decideDispute(text, firstOpen.kind || 'attendance');
+    const k = firstOpen.kind || 'attendance';
+    // the AI's decision; an amount it gives must have been said. Injury and "general" are only seen.
+    const d = ai && ['accept', 'reject', 'ask'].includes(ai.action)
+      ? { action: ai.action === 'reject' && k === 'injury' ? 'seenOnly' : ai.action, ...(ai.half && k === 'attendance' ? { half: true } : {}), ...(amountSaid() ? { amount: amountSaid() } : {}) }
+      : decideDispute(text, k);
     if (d.action === 'seenOnly') { toast(t.injurySeen); return say(t.injurySeen); }
     if (d.action === 'ask') { toast(t.disputeMic); return say(t.disputeMic); }
     const extra = { ...(d.half ? { half: true } : {}), ...(d.amount ? { amount: d.amount } : {}) };
-    pendingRef.current = { id: firstOpen.id, action: d.action, extra };
     const w = db.workers.find((x) => x.id === firstOpen.workerId);
     // which complaint: said first, so with several open the thekedar knows what he answers
-    const k0 = firstOpen.kind || 'attendance';
-    const what = t.kinds[k0](nm(w), new Date(firstOpen.date + 'T12:00:00').toLocaleDateString(lang === 'en' ? 'en-IN' : 'hi-IN', { weekday: 'long', day: 'numeric', month: 'long' }));
-    if (k0 === 'injury') return askThenListen(`${what}. ${t.confirmSeen(nm(w))}`);
-    return askThenListen(`${what}. ${d.action === 'accept' ? t.confirmAccept(nm(w), d.half, d.amount ? formatINR(d.amount) : '') : t.confirmReject(nm(w))}`);
+    const what = t.kinds[k](nm(w), new Date(firstOpen.date + 'T12:00:00').toLocaleDateString(lang === 'en' ? 'en-IN' : 'hi-IN', { weekday: 'long', day: 'numeric', month: 'long' }));
+    const question = k === 'injury' ? `${what}. ${t.confirmSeen(nm(w))}` : `${what}. ${d.action === 'accept' ? t.confirmAccept(nm(w), d.half, d.amount ? formatINR(d.amount) : '') : t.confirmReject(nm(w))}`;
+    pendingRef.current = { id: firstOpen.id, action: d.action, extra, question };
+    return askThenListen(question);
   };
 
   return (
@@ -90,9 +109,9 @@ export default function Disputes({ ctx }) {
                 <div className="row wrap">
                   {(NEEDS_AMOUNT.includes(kind) || kind === 'payment') && <label className="inline">₹<input inputMode="numeric" value={val(d) || ''} onChange={(e) => setVals({ ...vals, [d.id]: e.target.value.replace(/\D/g, '') })} /></label>}
                   {kind === 'overtime' && <label className="inline">{t.hours}<input inputMode="decimal" value={val(d) || ''} onChange={(e) => setVals({ ...vals, [d.id]: e.target.value.replace(/[^\d.]/g, '') })} /></label>}
-                  <button className="btn primary" onClick={() => answer(d, 'accept')}>✓ {kind === 'advance_request' ? t.give : ONLY_SEEN.includes(kind) ? t.seen : t.accept}</button>
+                  <button className="btn primary" onClick={() => answer(d, 'accept')}><Icon name="check" /> {kind === 'advance_request' ? t.give : ONLY_SEEN.includes(kind) ? t.seen : t.accept}</button>
                   {kind === 'attendance' && <button className="btn" onClick={() => answer(d, 'accept', { half: true })}>½ {t.acceptHalf}</button>}
-                  {kind !== 'injury' && <button className="btn ghost" onClick={() => answer(d, 'reject')}>✗ {t.reject}</button>}
+                  {kind !== 'injury' && <button className="btn ghost" onClick={() => answer(d, 'reject')}><Icon name="cross" /> {t.reject}</button>}
                 </div>
               ) : <span className={`tag ${d.status}`}>{d.status === 'accepted' ? (ONLY_SEEN.includes(kind) ? t.seen : t.acceptedTag) : t.rejectedTag}</span>}
             </div>

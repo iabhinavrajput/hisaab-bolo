@@ -6,13 +6,16 @@ import { load, save, reset, id, isKhata, initStore, exists, whenSaved, stale, re
 import { subscribe, changed } from './live.js';
 import { usePg, q } from './pg.js';
 import { llmEnabled, llmParse } from './llm.js';
+import { think, brainEnabled } from './brain.js';
+import { speech, streamPcm, ttsInfo, warm } from './tts.js';
 import { signup, login, logout, session, ownerOf, linkFor, link, initAuth } from './auth.js';
 
 // Postgres (if DATABASE_URL is set) is ready before the first request.
 await initStore();
 await initAuth();
 whenSaved(changed);
-import { dailyMessage, workerReply, balance, todayISO, weekSummary, weekStart, attendanceOn, DISPUTE_KINDS } from '../src/lib/ledger.js';
+import { dailyMessage, workerReply, balance, todayISO, weekSummary, weekStart, attendanceOn, DISPUTE_KINDS, summary as periodSummary } from '../src/lib/ledger.js';
+import { workerMoney, crewMoney, crewDays } from '../src/lib/insights.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.resolve(__dirname, '../dist');
@@ -58,7 +61,7 @@ app.use('/api', async (req, res, next) => {
 });
 
 // A worker's link can only read his own hisaab and talk to the thekedar.
-const WORKER_ROUTES = new Set(['GET /api/state', 'GET /api/events', 'POST /api/messages', 'POST /api/disputes']);
+const WORKER_ROUTES = new Set(['GET /api/state', 'GET /api/events', 'POST /api/messages', 'POST /api/disputes', 'POST /api/tts', 'POST /api/tts/stream', 'POST /api/ai/worker', 'POST /api/ai/reply', 'POST /api/ai/worker_summary']);
 app.use('/api', (req, res, next) => {
   if (!req.onlyWorker) return next();
   if (!WORKER_ROUTES.has(`${req.method} ${req.baseUrl}${req.path}`)) return bad(res, 'not allowed with a worker link', 403);
@@ -79,7 +82,8 @@ const state = (db, req) => {
     messages: db.messages.filter(mine).slice(-400),
     batches: only ? [] : db.batches.slice(-20).map(({ changes, ...b }) => b),
     settings: db.settings,
-    ai: { enabled: llmEnabled() },
+    ai: { enabled: llmEnabled(), brain: brainEnabled() },
+    tts: ttsInfo(),
     storage: usePg ? 'postgres' : 'files',
     account: req?.account || null,
     workerLink: Boolean(only),
@@ -421,6 +425,86 @@ app.post('/api/parse', async (req, res) => {
   }
 });
 
+// The AI brain: what a spoken sentence means, as one JSON action (server/brain.js).
+// The browser sends the sentence and the screen's state; the khata itself is read here.
+const aiUse = new Map(); // address -> times of recent AI requests
+const DAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+// Everything a question about the khata may need, already added up by the app (the model only reads it)
+const APP_HELP = 'Hisaab Bolo: speak the day\'s attendance, half days, overtime, advances and payments on the Today mic; the app reads it back and saves on "yes". Corrections by voice ("no, Pappu was full day"). Undo the last entry within 24 hours. Add a worker by voice with his daily wage. Settle tab: weekly totals, "everyone has been paid". Summary tab: total given, still to pay, charts. Workers tab: calendar, wage, a work-days certificate (for BOCW registration), a private link for each worker. Each worker gets a voice message in Hindi, Bhojpuri or English, can ask his balance by voice and complain about a day; complaints show in the Disputes tab. Works offline and syncs later.';
+function askFacts(db, today) {
+  const pick = (m) => ({ days: m.days, earned: Math.round(m.earned + (m.credit || 0)), payment: Math.round(m.payment), advance: Math.round(m.advance), deduction: Math.round(m.deduction) });
+  const ym = today.slice(0, 7);
+  const lastYm = (() => { const d = new Date(`${ym}-15T12:00:00Z`); d.setUTCMonth(d.getUTCMonth() - 1); return d.toISOString().slice(0, 7); })();
+  const from31 = addDaysISO(today, -30);
+  const workers = db.workers.filter((w) => !w.inactive).map((w) => {
+    const all = workerMoney(db, w, 'all', today);
+    const att = db.attendance.filter((a) => a.workerId === w.id);
+    const recent = att.filter((a) => a.date >= from31 && a.date <= today);
+    const came = att.filter((a) => ['full', 'half'].includes(a.status)).map((a) => a.date).sort();
+    return {
+      name: w.name, nameHi: w.nameHi || '', rate: w.rate, language: w.language || 'hi', dueNow: all.due, owesNow: all.owes, lastCame: came[came.length - 1] || null,
+      week: pick(workerMoney(db, w, 'week', today)), month: pick(workerMoney(db, w, 'month', today)), lastMonth: pick(periodSummary(db, w, `${lastYm}-01`, `${lastYm}-31`)), allTime: pick(all),
+      last31: { full: recent.filter((a) => a.status === 'full').map((a) => a.date), half: recent.filter((a) => a.status === 'half').map((a) => a.date), absent: recent.filter((a) => a.status === 'absent').map((a) => a.date) },
+    };
+  });
+  const crew = (p) => { const { rows, ...c } = crewMoney(db, today, p); return c; };
+  const name = (id) => db.workers.find((w) => w.id === id)?.name || '?';
+  const money = db.money.filter((m) => m.date >= addDaysISO(today, -60)).slice(-200).map((m) => ({ name: name(m.workerId), date: m.date, type: m.type, amount: m.amount }));
+  return { workers, crew: { week: crew('week'), month: crew('month'), all: crew('all') }, days: crewDays(db, today, 14), money };
+}
+
+const ROSTER = (db) => db.workers.filter((w) => !w.inactive).map((w) => ({ id: w.id, name: w.name, nameHi: w.nameHi || '', rate: w.rate }));
+const range = (name, today) => name === 'week' ? { from: weekStart(today), to: addDaysISO(weekStart(today), 6) } : name === 'month' ? { from: `${today.slice(0, 7)}-01`, to: `${today.slice(0, 7)}-31` } : { from: '0000-01-01', to: '9999-12-31' };
+const addDaysISO = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+app.post('/api/ai/:task', async (req, res) => {
+  if (!brainEnabled()) return res.status(501).json({ error: 'key not set' });
+  const ip = req.ip || '';
+  const recent = (aiUse.get(ip) || []).filter((x) => Date.now() - x < 60000);
+  if (recent.length >= 90) return bad(res, 'too many requests, wait a minute', 429);
+  aiUse.set(ip, [...recent, Date.now()]);
+  if (aiUse.size > 5000) aiUse.clear();
+  const task = req.params.task;
+  const b = req.body || {};
+  const speech = clean(b.speech, 600);
+  const today = /^\d{4}-\d{2}-\d{2}$/.test(b.today || '') ? b.today : todayISO();
+  const ctx = b.context && typeof b.context === 'object' ? b.context : {};
+  if (JSON.stringify(ctx).length > 30000) return bad(res, 'too much to read', 413);
+  try {
+    const db = load(req.book);
+    let input;
+    if (task === 'today') input = { today, weekday: DAY[new Date(today + 'T12:00:00Z').getUTCDay()], state: ctx.state || 'home', question: ctx.question || null, draft: ctx.draft || null, newWorker: ctx.newWorker || null, pendingCommand: ctx.pendingCommand || null, workers: ROSTER(db), speech };
+    else if (task === 'settle') input = { today, state: ctx.state || 'home', pendingCommand: ctx.pendingCommand || null, workers: db.workers.filter((w) => !w.inactive || balance(db, w) > 0).map((w) => ({ id: w.id, name: w.name, nameHi: w.nameHi || '', due: Math.max(0, balance(db, w)) })), speech };
+    else if (task === 'dispute') input = { claim: ctx.claim || {}, speech };
+    else if (task === 'reply') input = { question: clean(ctx.question, 300), expect: ctx.expect || ['yes', 'no'], speech };
+    else if (task === 'start') input = { speech };
+    else if (task === 'worker') {
+      const w = db.workers.find((x) => x.id === (req.onlyWorker || ctx.workerId));
+      if (!w) return bad(res, 'worker not found', 404);
+      input = { today, weekday: DAY[new Date(today + 'T12:00:00Z').getUTCDay()], self: { name: w.name, nameHi: w.nameHi || '', rate: w.rate }, waitingFor: ctx.waitingFor || null, speech };
+    } else if (task === 'crew_summary') {
+      if (req.onlyWorker) return bad(res, 'not allowed with a worker link', 403);
+      const ids = new Set(db.workers.filter((w) => !w.inactive).map((w) => w.id));
+      input = { today, lang: ctx.lang === 'en' ? 'en' : 'hi', period: { name: ctx.period || 'all', ...range(ctx.period, today) }, workers: ROSTER(db),
+        attendance: db.attendance.filter((a) => ids.has(a.workerId)).map((a) => ({ workerId: a.workerId, date: a.date, status: a.status, extra: a.extra || 0, ...(a.rate != null ? { rate: a.rate } : {}) })),
+        money: db.money.filter((m) => ids.has(m.workerId)).map((m) => ({ workerId: m.workerId, date: m.date, type: m.type, amount: m.amount })) };
+      if (input.attendance.length + input.money.length > 4000) return bad(res, 'khata too big for the AI summary', 413);
+    } else if (task === 'worker_summary') {
+      const w = db.workers.find((x) => x.id === (req.onlyWorker || ctx.workerId));
+      if (!w) return bad(res, 'worker not found', 404);
+      input = { today, lang: ['hi', 'bho', 'en'].includes(ctx.lang) ? ctx.lang : w.language || 'hi', period: { name: ctx.period || 'all', ...range(ctx.period, today) }, worker: { name: w.name, nameHi: w.nameHi || '', rate: w.rate },
+        attendance: db.attendance.filter((a) => a.workerId === w.id).map((a) => ({ date: a.date, status: a.status, extra: a.extra || 0, ...(a.rate != null ? { rate: a.rate } : {}) })),
+        money: db.money.filter((m) => m.workerId === w.id).map((m) => ({ date: m.date, type: m.type, amount: m.amount })) };
+    } else if (task === 'ask') {
+      if (req.onlyWorker) return bad(res, 'not allowed with a worker link', 403);
+      input = { today, weekday: DAY[new Date(today + 'T12:00:00Z').getUTCDay()], lang: ctx.lang === 'en' ? 'en' : 'hi', question: speech, facts: askFacts(db, today), help: APP_HELP };
+    } else return bad(res, 'unknown task', 400);
+    const slow = task.endsWith('summary');
+    res.json(await think(task, input, { timeout: task === 'crew_summary' ? 45000 : slow ? 20000 : task === 'ask' ? 12000 : 7000 }));
+  } catch (e) {
+    res.status(e.status && e.status < 600 ? e.status : 502).json({ error: e.message });
+  }
+});
+
 app.get('/api/workers/:id/week', (req, res) => {
   const db = load(req.book);
   const w = db.workers.find((x) => x.id === req.params.id);
@@ -429,6 +513,46 @@ app.get('/api/workers/:id/week', (req, res) => {
 });
 
 // Frontend
+// A natural voice for one sentence (optional; the app falls back to the phone's voice)
+const ttsUse = new Map(); // address -> times of recent voice requests
+// The same voice, streamed: raw 16-bit 24 kHz PCM pieces as soon as they are made
+app.post('/api/tts/stream', async (req, res) => {
+  const { text, gender = 'female', mood = 'warm' } = req.body || {};
+  if (typeof text !== 'string' || !text.trim() || text.length > 500) return bad(res, 'text required (up to 500 characters)');
+  if (!['female', 'male'].includes(gender) || !['warm', 'happy', 'sorry', 'concern'].includes(mood)) return bad(res, 'bad voice');
+  const ip = req.ip || '?';
+  const recent = (ttsUse.get(ip) || []).filter((t) => Date.now() - t < 60000);
+  if (recent.length >= 60) return bad(res, 'too many', 429);
+  ttsUse.set(ip, [...recent, Date.now()]);
+  let started = false;
+  try {
+    await streamPcm(clean(text, 500), gender, mood, (chunk) => {
+      if (!started) { started = true; res.status(200).set({ 'content-type': 'audio/l16; rate=24000; channels=1', 'cache-control': 'no-store', 'x-accel-buffering': 'no' }); res.flushHeaders(); }
+      res.write(chunk);
+    });
+    res.end();
+    warm(gender);
+  } catch (e) {
+    if (started) return res.end();
+    bad(res, e.status === 501 ? 'key not set' : 'voice not available', e.status === 501 ? 501 : 502);
+  }
+});
+
+app.post('/api/tts', async (req, res) => {
+  const { text, gender = 'female', mood = 'warm' } = req.body || {};
+  if (typeof text !== 'string' || !text.trim() || text.length > 500) return bad(res, 'text required (up to 500 characters)');
+  if (!['female', 'male'].includes(gender) || !['warm', 'happy', 'sorry', 'concern'].includes(mood)) return bad(res, 'bad voice');
+  const ip = req.ip || '?';
+  const recent = (ttsUse.get(ip) || []).filter((t) => Date.now() - t < 60000);
+  if (recent.length >= 60) return bad(res, 'too many', 429);
+  ttsUse.set(ip, [...recent, Date.now()]);
+  try {
+    const audio = await speech(clean(text, 500), gender, mood);
+    res.set({ 'content-type': 'audio/wav', 'cache-control': 'private, max-age=86400' }).send(audio);
+    warm(gender);
+  } catch (e) { bad(res, e.status === 501 ? 'key not set' : 'voice not available', e.status === 501 ? 501 : 502); }
+});
+
 app.use('/api', (_req, res) => bad(res, 'not found', 404)); // an unknown API route is JSON, not an HTML page
 
 if (fs.existsSync(DIST)) {

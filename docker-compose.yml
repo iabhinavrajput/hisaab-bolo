@@ -12,6 +12,13 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.openai.com/v1}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+      - AI_SUMMARY_MODEL=${AI_SUMMARY_MODEL:-}
+      - TTS_API_KEY=${TTS_API_KEY:-}
+      - TTS_MODEL=${TTS_MODEL:-gemini-3.8-flash-lite-tts}
+      - TTS_VOICE_FEMALE=${TTS_VOICE_FEMALE:-Sulafat}
+      - TTS_VOICE_MALE=${TTS_VOICE_MALE:-Achird}
+      - TTS_VOICE_EN_FEMALE=${TTS_VOICE_EN_FEMALE:-en-in-csagent-2}
+      - TTS_VOICE_EN_MALE=${TTS_VOICE_EN_MALE:-en-in-csagent-1}
     volumes:
       # old JSON files: moved into Postgres automatically on the first start
       - hisaab-data:/app/data

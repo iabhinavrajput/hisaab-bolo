@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Icon from './components/Icon.jsx';
 import { STR } from './lib/i18n.js';
-import { useVoice, speak, stopSpeaking } from './lib/voice.js';
+import { useVoice, speak, stopSpeaking, setVoicePrefs } from './lib/voice.js';
 import { api, setBook, ownKhata, flushQueue, queuedCount, getAuth, setAuth, setWorkerLink, liveUpdates } from './lib/api.js';
 import { todayISO } from './lib/ledger.js';
 import Start from './screens/Start.jsx';
@@ -12,6 +13,7 @@ import Messages from './screens/Messages.jsx';
 import Disputes from './screens/Disputes.jsx';
 import WorkerPhone from './screens/WorkerPhone.jsx';
 import Settings from './screens/Settings.jsx';
+import Summary from './screens/Summary.jsx';
 
 const store = {
   get: (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
@@ -19,7 +21,7 @@ const store = {
 };
 
 const TABS = [
-  ['today', '🎤'], ['workers', '👷'], ['settle', '₹'], ['messages', '💬'], ['disputes', '⚑'],
+  ['today', 'mic'], ['report', 'report'], ['workers', 'worker'], ['settle', 'rupee'], ['messages', 'chat'], ['disputes', 'flag'],
 ];
 
 // A worker opens /w/<token> from WhatsApp: only his own hisaab, nothing else.
@@ -41,7 +43,10 @@ export default function App() {
   const [pending, setPending] = useState(null);
   const [toastMsg, setToastMsg] = useState('');
   const [autoListen, setAutoListenState] = useState(store.get('hb_autolisten', true));
-  const [sttLang, setSttLangState] = useState(store.get('hb_stt', 'hi-IN'));
+  const [sttLang, setSttLangState] = useState(store.get('hb_stt', store.get('hb_lang', 'hi') === 'en' ? 'en-IN' : 'hi-IN'));
+  // which voice speaks: the natural (AI) woman's or man's voice, or the phone's own
+  const [voicePick, setVoicePickState] = useState(store.get('hb_voice', 'ai-female'));
+  const setVoicePick = (v) => { setVoicePickState(v); store.set('hb_voice', v); };
   const [queued, setQueued] = useState(queuedCount());
   const voice = useVoice();
   const t = STR[lang];
@@ -49,8 +54,10 @@ export default function App() {
   langRef.current = lang;
   const today = todayISO();
 
-  const setLang = (l) => { setLangState(l); store.set('hb_lang', l); };
+  const setLang = (l) => { setLangState(l); store.set('hb_lang', l); setSttLangState(l === 'en' ? 'en-IN' : 'hi-IN'); store.set('hb_stt', l === 'en' ? 'en-IN' : 'hi-IN'); }; // English screens hear English
   // a worker's own link opens in his language (an English-speaking worker gets English screens)
+  const ttsOn = Boolean(db?.tts?.enabled);
+  useEffect(() => { setVoicePrefs({ ai: ttsOn && voicePick !== 'device', gender: voicePick === 'ai-male' ? 'male' : 'female' }); }, [ttsOn, voicePick]);
   const linkWorker = mode === 'link' ? db?.workers?.[0] : null;
   useEffect(() => { if (linkWorker) setLangState(linkWorker.language === 'en' ? 'en' : 'hi'); }, [linkWorker?.id, linkWorker?.language]); // eslint-disable-line react-hooks/exhaustive-deps
   const setAutoListen = (v) => { setAutoListenState(v); store.set('hb_autolisten', v); };
@@ -154,7 +161,7 @@ export default function App() {
   }, [voice, sttLang, t, toast, lang]);
 
   // a new screen stops the old screen's listening and speech, so its question never answers here
-  const goTab = (name, p = null) => { if (name !== tab) { voice.cancel(); stopSpeaking(); } setPending(p ? (typeof p === 'string' ? { text: p } : p) : null); setTab(name); };
+  const goTab = (name, p = null) => { if (name !== tab) { voice.cancel(); stopSpeaking(); window.scrollTo(0, 0); } setPending(p ? (typeof p === 'string' ? { text: p } : p) : null); setTab(name); };
 
   const langBtn = <button className="btn small ghost" onClick={() => setLang(lang === 'hi' ? 'en' : 'hi')} aria-label="language">{lang === 'hi' ? 'EN' : 'हि'}</button>;
   const brand = (onClick) => (
@@ -177,15 +184,15 @@ export default function App() {
   if (mode === 'worker') {
     return (
       <div className="app">
-        <header>{brand()}<div className="hdr-actions"><button className="btn small ghost" onClick={() => pickMode(null)} aria-label={t.start.home} title={t.start.home}>⌂</button>{langBtn}</div></header>
-        <main className="screen"><div className="card ask-link"><span className="ico">📱</span><h2>{t.login.noLinkTitle}</h2><p>{t.login.noLink}</p><button className="btn" onClick={() => say(t.login.noLink)}>🔊 {t.play}</button></div></main>
+        <header>{brand()}<div className="hdr-actions"><button className="btn small ghost" onClick={() => pickMode(null)} aria-label={t.start.home} title={t.start.home}><Icon name="home" /></button>{langBtn}</div></header>
+        <main className="screen"><div className="card ask-link"><span className="ico"><Icon name="phone" /></span><h2>{t.login.noLinkTitle}</h2><p>{t.login.noLink}</p><button className="btn" onClick={() => say(t.login.noLink)}><Icon name="speak" /> {t.play}</button></div></main>
       </div>
     );
   }
   if (mode === 'boss' && !authed) {
     return (
       <div className="app">
-        <header>{brand()}<div className="hdr-actions"><button className="btn small ghost" onClick={() => pickMode(null)} aria-label={t.start.home} title={t.start.home}>⌂</button>{langBtn}</div></header>
+        <header>{brand()}<div className="hdr-actions"><button className="btn small ghost" onClick={() => pickMode(null)} aria-label={t.start.home} title={t.start.home}><Icon name="home" /></button>{langBtn}</div></header>
         <main><Login t={t} toast={toast} onDone={() => { setDb(null); setAuthed(true); }} /></main>
         {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
       </div>
@@ -194,37 +201,37 @@ export default function App() {
   if (err) {
     // a worker cannot read: the problem is said aloud, in his language
     const m = mode === 'link' ? t.linkBad : err;
-    return <div className="boot">⚠ {m}<br /><div className="row center"><button className="btn" onClick={() => speak(m, lang === 'en' ? 'en-IN' : 'hi-IN')}>🔊</button><button className="btn" onClick={() => { setErr(''); load(); }}>{t.retry}</button></div></div>;
+    return <div className="boot"><Icon name="warn" /> {m}<br /><div className="row center"><button className="btn" onClick={() => speak(m, lang === 'en' ? 'en-IN' : 'hi-IN')}><Icon name="speak" /></button><button className="btn" onClick={() => { setErr(''); load(); }}>{t.retry}</button></div></div>;
   }
   if (!db) return <div className="boot">{t.app}…</div>;
 
   const ctx = {
-    db, setDb, t, lang, setLang, today, voice, listen, say, toast, goTab,
+    db, setDb, t, lang, setLang, today, voice, listen, say, toast, goTab, voicePick, setVoicePick,
     pending, clearPending: () => setPending(null), aiEnabled: db.ai?.enabled,
     autoListen, setAutoListen, sttLang, setSttLang, inDemo, isWorker: mode === 'worker' || mode === 'link', logout,
   };
   const openDisputes = db.disputes.filter((d) => d.status === 'open').length;
 
-  const Screen = { today: Today, workers: Workers, settle: Settle, messages: Messages, disputes: Disputes, phone: WorkerPhone, settings: Settings }[tab];
+  const Screen = { today: Today, report: Summary, workers: Workers, settle: Settle, messages: Messages, disputes: Disputes, phone: WorkerPhone, settings: Settings }[tab];
 
   return (
     <div className="app">
       <header>
         {brand(() => !ctx.isWorker && setTab('today'))}
         <div className="hdr-actions">
-          {mode !== 'link' && <button className="btn small ghost" onClick={() => pickMode(null)} aria-label={t.start.home} title={t.start.home}>⌂</button>}
-          {!ctx.isWorker && <button className={`btn small ${tab === 'phone' ? 'primary' : 'ghost'}`} onClick={() => setTab(tab === 'phone' ? 'today' : 'phone')} aria-label={t.workerPhone} title={t.workerPhone}>📱<span className="wide"> {t.workerPhone}</span></button>}
+          {mode !== 'link' && <button className="btn small ghost" onClick={() => pickMode(null)} aria-label={t.start.home} title={t.start.home}><Icon name="home" /></button>}
+          {!ctx.isWorker && <button className={`btn small ${tab === 'phone' ? 'primary' : 'ghost'}`} onClick={() => goTab(tab === 'phone' ? 'today' : 'phone')} aria-label={t.workerPhone} title={t.workerPhone}><Icon name="phone" /><span className="wide"> {t.workerPhone}</span></button>}
           {langBtn}
-          {!ctx.isWorker && <button className="btn small ghost" onClick={() => setTab('settings')} aria-label={t.settings}>⚙</button>}
+          {!ctx.isWorker && <button className="btn small ghost" onClick={() => goTab('settings')} aria-label={t.settings}><Icon name="gear" /></button>}
         </div>
       </header>
       <div className={`modebar ${inDemo ? '' : 'own'}`}><i className={`live-dot ${live ? 'on' : ''}`} title={live ? t.live.on : t.live.off} />{mode === 'link' ? t.login.yourOwn : inDemo ? t.start.inDemo : `${t.start.inOwn}${db.account ? ` · ${db.account.name}` : ''}`}</div>
-      {queued > 0 && <div className="banner">⏳ {t.pendingSync(queued)}</div>}
+      {queued > 0 && <div className="banner"><Icon name="wait" /> {t.pendingSync(queued)}</div>}
       <main key={tab}><Screen ctx={ctx} /></main>
       {!ctx.isWorker && <nav>
         {TABS.map(([k, icon]) => (
           <button key={k} className={tab === k ? 'on' : ''} onClick={() => goTab(k)}>
-            <span className="ico">{icon}</span>
+            <span className="ico"><Icon name={icon} /></span>
             <span>{t.tabs[k]}</span>
             {k === 'disputes' && openDisputes > 0 && <em className="badge">{openDisputes}</em>}
           </button>

@@ -1,6 +1,8 @@
 import MicButton from '../components/MicButton.jsx';
+import Icon from '../components/Icon.jsx';
 import { translit } from '../lib/translit.js';
 import { speak as speakNow } from '../lib/voice.js';
+import { think } from '../lib/brain.js';
 
 // First screen: who is using the app? Choose by voice or by tapping.
 // The demo khata (8 sample workers) is hidden. It shows only with ?demo in the address,
@@ -8,7 +10,14 @@ import { speak as speakNow } from '../lib/voice.js';
 const SHOW_DEMO = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('demo');
 
 export default function Start({ t, voice, listen, toast, onPick }) {
-  const onSpeech = (text) => {
+  // the AI says who is speaking; the rules below are the backup
+  const onSpeech = async (text) => {
+    const a = await think('start', text);
+    if (a && ['boss', 'worker'].includes(a.role)) return onPick(a.role);
+    if (a && a.role === 'demo' && SHOW_DEMO) return onPick('demo');
+    return onSpeechRules(text);
+  };
+  const onSpeechRules = (text) => {
     const s = translit(text).toLowerCase();
     // "मैं ठेकेदार नहीं मजदूर हूं": the word after "not" is the answer
     const after = s.split(/\b(?:nahi|nahin|naheen|nahee|not)\b/).pop();
@@ -29,9 +38,9 @@ export default function Start({ t, voice, listen, toast, onPick }) {
   return (
     <div className="screen start">
       <h2>{t.start.title}</h2>
-      {[['boss', '👷‍♂️'], ['worker', '📱'], ...(SHOW_DEMO ? [['demo', '▶️']] : [])].map(([k, icon]) => (
+      {[['boss', 'boss'], ['worker', 'phone'], ...(SHOW_DEMO ? [['demo', 'play']] : [])].map(([k, icon]) => (
         <button key={k} className={`card start-card ${k}`} onClick={() => onPick(k)}>
-          <span className="ico">{icon}</span>
+          <span className="ico"><Icon name={icon} /></span>
           <span><b>{t.start[k]}</b><small>{t.start[`${k}Sub`]}</small></span>
         </button>
       ))}

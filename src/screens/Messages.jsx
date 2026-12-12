@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { speak } from '../lib/voice.js';
+import Icon from '../components/Icon.jsx';
 import { speechLang } from '../lib/ledger.js';
 
 export default function Messages({ ctx }) {
@@ -14,7 +15,7 @@ export default function Messages({ ctx }) {
     const msgs = db.messages.filter((m) => m.workerId === sel);
     return (
       <div className="screen">
-        <button className="btn ghost" onClick={() => setSel(null)}>← {nm(w)}</button>
+        <button className="btn ghost" onClick={() => setSel(null)}><Icon name="back" /> {nm(w)}</button>
         <Thread msgs={msgs} t={t} phone={w.phone} />
       </div>
     );
@@ -51,10 +52,10 @@ export function Thread({ msgs, t, phone }) {
     <div className="thread" ref={box}>
       {msgs.map((m) => (
         <div key={m.id} className={`bubble ${m.direction}`}>
-          {m.direction === 'out' && <button className="play" onClick={() => speak(m.text, speechLang(m.lang))} aria-label={t.play}>▶</button>}
+          {m.direction === 'out' && <button className="play" onClick={() => speak(m.text, speechLang(m.lang))} aria-label={t.play}><Icon name="play" /></button>}
           {m.direction === 'out' && phone && <a className="wa" href={waLink(phone, m.text)} target="_blank" rel="noreferrer" aria-label="WhatsApp">WhatsApp</a>}
           <span>{m.text}</span>
-          {m.kind === 'auto' && <small className="auto">🤖 {t.autoReply}</small>}
+          {m.kind === 'auto' && <small className="auto"><Icon name="ai" /> {t.autoReply}</small>}
           <small>{new Date(m.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</small>
         </div>
       ))}
