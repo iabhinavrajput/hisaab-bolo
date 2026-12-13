@@ -427,7 +427,7 @@ test('bhojpuri: thekedar side', () => {
   assert.equal(detectIntent(tokenize('आज के ना आइल'), { workers: crew2 }), 'ask_who');
 });
 
-test('bhojpuri: worker side and messages', async () => {
+test('bhojpuri speech is still understood; messages go out in Hindi for now', async () => {
   const k = (t) => { const q = parseWorkerQuery(t, T7); return q.intent === 'dispute' ? `dispute/${q.kind}` : q.intent; };
   assert.equal(k('काल्ह हम पूरा दिन काम कइनी'), 'dispute/fullday');
   assert.equal(k('काल्ह दू घंटा ओवरटाइम कइनी'), 'dispute/overtime');
@@ -439,9 +439,8 @@ test('bhojpuri: worker side and messages', async () => {
   const { workerReply } = await import('../src/lib/ledger.js');
   const w = { id: 'w', name: 'Pappu', nameHi: 'पप्पू', rate: 450, language: 'bho' };
   const db = { attendance: [{ workerId: 'w', date: T7, status: 'half' }], money: [] };
-  assert.ok(workerReply(db, w, 'disputeOk', T7, { kind: 'attendance', date: T7 }).text.includes('मान गइलें'));
+  assert.ok(!workerReply(db, w, 'disputeOk', T7, { kind: 'attendance', date: T7 }).text.includes('मान गइलें'));
   assert.ok(workerReply(db, w, 'days', T7).text.includes('आधा दिन'));
-  assert.ok(!/मेरा|मैं|किया था/.test(workerReply(db, w, 'help', T7).text));
 });
 
 test('a two-word new name is one person, and a name said alone is asked about', () => {

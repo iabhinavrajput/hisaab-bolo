@@ -33,15 +33,16 @@ Return {"action": ..., ...} with one of these actions:
 - "yes" / "no": agrees / disagrees with the question or pendingCommand ("haan", "theek hai", "sahi hai", "save karo", "kar do", "yes", "yeah", "ok", "correct", "go ahead", "save it" / "nahi", "mat karo", "galat", "no", "wrong", "don't"). In review with question null, "yes" means save. In state "add", agreeing with newWorker ("yes", "haan", "add him", "jodo") is "yes", never "new_worker" or "add_worker" again.
 - "cancel": drop what is open ("rehne do", "cancel", "radd karo", "chhod do").
 - "wait": he asks for a moment ("ek minute", "ruko").
-- "pick": answer to "which one?": workerIds = the chosen ids ("dono" = both).
+- "pick": answer to "which one?": workerIds = the chosen ids ("dono" = both). When question.type is "ambiguous", a short answer naming one of the options ("Yadav wala", "the Kumar one", "pehla wala") is ALWAYS "pick", never "fix".
 - "amount": a rupee number answering an amount or daily-wage question: amount.
 - "new_worker": answer to "<name> is not in the list, add as new?" meaning yes, add (rate if he said it).
 - "existing": the unknown name was really this listed worker: workerId.
 - "skip": do not add / skip this name ("galti se bola", "mat jodo").
-- "add_worker": he wants to add a worker: name (Roman), nameHi (Devanagari), rate, phone (10 digits), language "hi" | "bho" | "en".
-- "worker_edit" (state add): a change to newWorker: any of name, nameHi, rate, phone.
+- "add_worker": he wants to add a worker: name (Roman), nameHi (Devanagari), rate, phone, language "hi" | "en" (the language the WORKER speaks, only if he said it; else "hi").
+  phone: exactly the 10 digits he said, digits only (no spaces, no +91, no 0 in front); spoken digit words ("nau aath saat", "nine eight seven") become digits. Never make up a phone; leave it "" if none was said.
+- "worker_edit" (state add): a change to newWorker: any of name, nameHi, rate, phone, language. Use it for "naam Rajesh hai", "name is Rajesh", "600 roz", "rate 600", "number 98765 43210", "phone number is ...", "mobile hai ...", "wo English bolta hai", "he speaks Hindi". Give only the fields that change (phone as above; language "hi" | "en"). If he gives a number AND agrees in the same sentence ("haan, number 98765 43210"), still use "worker_edit".
 - "undo": remove the last saved entry. "summary": he wants the whole picture (how much he gave, who is owed). "settle": show this week's settlement. "all_paid": everyone was paid in full. "settle_one": workerId was paid in full.
-- "ask_worker": a question about one worker's balance or days: workerId (or candidates). "ask_who": who came / did not come on a day: date, absent true when asking who did NOT come.
+- "ask_worker": ONLY a plain "how much is due / how many days" question about one worker: workerId (or candidates). Any other question about a worker (when did he last come, which days, last month, how much was paid on a date, compare) is "ask". "ask_who": who came / did not come on a day: date, absent true when asking who did NOT come.
 - "set_rate": change a worker's daily wage: workerId, rate = the NEW rate ("50 badha do" on 500 = 550). "remove_worker": the worker left: workerId.
 - "ask": any other question about his khata or about the app ("sabse zyada kiska baaki hai", "is mahine kitna diya", "kaun teen din se nahi aaya", "who took the most advance", "app kaise chalate hain"): question = the question in his words.
 - "multi": the sentence holds MORE THAN ONE separate task (an entry AND a question, an entry AND a new worker, undo AND a new entry, two questions): {"action":"multi","steps":[...]} where each step is a full action object from this list, in the order he said them. Everything about attendance and money of one day goes in ONE "entry" step. Never use "multi" for a single task.
@@ -54,7 +55,7 @@ dueNow = what he still has to pay that worker today. owesNow = what that worker 
 facts.crew: {week, month, all} totals {given, paid, advance, deduction, earned, due, owed, total, clear, withDue, withOwe}. facts.days: the last 14 days {date, full, half, absent, closed}. facts.money: recent payments/advances {name, date, type, amount}.
 help: what the app can do and how.
 Answer ONLY from facts and help. The totals are already added up: use them as they are, never add records up yourself when a total exists. Choose the period the question means (this week = week, this month = month, last month = lastMonth, so far / in total = allTime).
-Return {"answer": "..."}: 1 to 3 short sentences to be SPOKEN, in lang (hi: simple Hindi in Devanagari, names as nameHi when given; en: plain English). Amounts like ₹1,500. If the facts do not hold the answer, say so in one line.`,
+Return {"answer": "..."}: 1 to 3 short sentences to be SPOKEN, in lang (hi: simple Hindi in Devanagari, names as nameHi when given; en: plain English). Amounts like ₹1,500. Say dates the way people speak, never as 2026-12-12: "yesterday"/"कल" or "today"/"आज" when it is, otherwise day and month with the weekday ("Friday, 12 December" / "शुक्रवार, 12 दिसंबर"). If the facts do not hold the answer, say so in one line.`,
 
   // the Settle screen
   settle: `The contractor is on the weekly settlement screen. Input: today, state ("confirm" = the app asked yes/no for pendingCommand, "which" = it asked which worker, else "home"), pendingCommand, workers [{id,name,nameHi,due}], speech.
@@ -95,9 +96,9 @@ Rules: one attendance record earns (record.rate, or else the worker's rate) x (1
 Inside the period only (date between from and to): days (full = 1, half = 0.5), earned (+ credit), payment, advance, deduction.
 Return {"rows":[{"id","days","earned","payment","advance","deduction","due","owes"}], "given": sum of payment+advance in the period, "paid": payment in period, "advance": advance in period, "earned": earned in period, "due": sum of due, "owed": sum of owes, "total": number of workers, "clear": workers with balance exactly 0, "withDue": workers with due > 0, "withOwe": workers with owes > 0, "text": 2-3 short spoken sentences for the contractor in lang (Hindi in Devanagari for "hi", plain English for "en"): how much he gave, how many are paid up, how much he still owes and to how many, who took extra. Use rupee amounts like ₹1,500. Round rupees to whole numbers. Be exact.}`,
 
-  worker_summary: `Make one worker's account summary, to be spoken to him (he may not read). Input: today, lang ("hi", "bho" or "en"), period {name, from, to}, worker {name,nameHi,rate}, attendance [{date,status,extra,rate}], money [{date,type,amount}].
+  worker_summary: `Make one worker's account summary, to be spoken to him (he may not read). Input: today, lang ("hi" or "en"), period {name, from, to}, worker {name,nameHi,rate}, attendance [{date,status,extra,rate}], money [{date,type,amount}].
 Rules: one attendance record earns (record.rate, or else the worker's rate) x (1 for "full", 0.5 for "half", 0 for "absent"/"closed", plus extra). Over ALL records: balance = earned + credit - advance - payment - deduction; due = max(0,balance); owes = max(0,-balance). Inside the period: days (full = 1, half = 0.5), earned (+ credit), payment, advance, deduction.
-Return {"days","earned","payment","advance","deduction","due","owes","text"}. text: 3 short warm sentences addressed to him by first name with "जी" (hi/bho) in his language (Bhojpuri for "bho", Hindi in Devanagari for "hi", plain English for "en"): days worked and wages earned in the period, money received and advance taken, and what is still due to him from the contractor (or how much extra he took, cut from next wages, or that the account is clear). Amounts like ₹1,500. Be exact.`,
+Return {"days","earned","payment","advance","deduction","due","owes","text"}. text: 3 short warm sentences addressed to him by first name with "जी" (hi) in his language (Hindi in Devanagari for "hi", plain English for "en"): days worked and wages earned in the period, money received and advance taken, and what is still due to him from the contractor (or how much extra he took, cut from next wages, or that the account is clear). Amounts like ₹1,500. Be exact.`,
 };
 
 export const brainEnabled = () => Boolean(KEY);

@@ -7,6 +7,7 @@ import { subscribe, changed } from './live.js';
 import { usePg, q } from './pg.js';
 import { llmEnabled, llmParse } from './llm.js';
 import { think, brainEnabled } from './brain.js';
+import { hear, hearEnabled, okWav } from './hear.js';
 import { speech, streamPcm, ttsInfo, warm } from './tts.js';
 import { signup, login, logout, session, ownerOf, linkFor, link, initAuth } from './auth.js';
 
@@ -61,11 +62,11 @@ app.use('/api', async (req, res, next) => {
 });
 
 // A worker's link can only read his own hisaab and talk to the thekedar.
-const WORKER_ROUTES = new Set(['GET /api/state', 'GET /api/events', 'POST /api/messages', 'POST /api/disputes', 'POST /api/tts', 'POST /api/tts/stream', 'POST /api/ai/worker', 'POST /api/ai/reply', 'POST /api/ai/worker_summary']);
+const WORKER_ROUTES = new Set(['POST /api/hear', 'GET /api/state', 'GET /api/events', 'POST /api/messages', 'POST /api/disputes', 'POST /api/tts', 'POST /api/tts/stream', 'POST /api/ai/worker', 'POST /api/ai/reply', 'POST /api/ai/worker_summary']);
 app.use('/api', (req, res, next) => {
   if (!req.onlyWorker) return next();
   if (!WORKER_ROUTES.has(`${req.method} ${req.baseUrl}${req.path}`)) return bad(res, 'not allowed with a worker link', 403);
-  if (req.method === 'POST') req.body = { ...(req.body || {}), workerId: req.onlyWorker };
+  if (req.method === 'POST' && req.path !== '/hear') req.body = { ...(req.body || {}), workerId: req.onlyWorker };
   if (req.path === '/messages') { req.body.direction = req.body.direction === 'out' ? 'out' : 'in'; req.body.kind = req.body.direction === 'out' ? 'auto' : 'query'; }
   next();
 });
@@ -82,7 +83,7 @@ const state = (db, req) => {
     messages: db.messages.filter(mine).slice(-400),
     batches: only ? [] : db.batches.slice(-20).map(({ changes, ...b }) => b),
     settings: db.settings,
-    ai: { enabled: llmEnabled(), brain: brainEnabled() },
+    ai: { enabled: llmEnabled(), brain: brainEnabled(), hear: hearEnabled() },
     tts: ttsInfo(),
     storage: usePg ? 'postgres' : 'files',
     account: req?.account || null,
@@ -162,7 +163,7 @@ app.post('/api/workers', async (req, res) => {
   if (typeof nameHi !== 'string') return bad(res, 'nameHi must be text');
   const again = db.workers.find((x) => x.name.toLowerCase() === clean(name.trim(), 60).toLowerCase() && x.rate === r && !x.inactive && Date.now() - new Date(x.createdAt).getTime() < 120000);
   if (again) return res.json({ worker: again, state: state(db, req), repeat: true }); // a retry after a timeout
-  const w = { id: id('w_'), name: clean(name.trim(), 60), nameHi: clean(String(nameHi).trim(), 60), phone, rate: r, language: ['hi', 'bho', 'en'].includes(language) ? language : 'hi', createdAt: new Date().toISOString() };
+  const w = { id: id('w_'), name: clean(name.trim(), 60), nameHi: clean(String(nameHi).trim(), 60), phone, rate: r, language: language === 'en' ? 'en' : 'hi', createdAt: new Date().toISOString() };
   db.workers.push(w);
   await save(db);
   res.json({ worker: w, state: state(db, req) });
@@ -181,7 +182,7 @@ app.patch('/api/workers/:id', async (req, res) => {
     if (r < 50 || r > 10000) return bad(res, 'daily rate must be between 50 and 10000');
     if (r !== w.rate) changeRate(db, w, r);
   }
-  if (language && ['hi', 'bho', 'en'].includes(language)) w.language = language;
+  if (language && ['hi', 'bho', 'en'].includes(language)) w.language = language === 'en' ? 'en' : 'hi'; // Hindi and English for now
   if (inactive !== undefined) { if (typeof inactive !== 'boolean') return bad(res, 'inactive must be true or false'); w.inactive = inactive; }
   await save(db);
   res.json({ worker: w, state: state(db, req) });
@@ -456,6 +457,23 @@ function askFacts(db, today) {
 const ROSTER = (db) => db.workers.filter((w) => !w.inactive).map((w) => ({ id: w.id, name: w.name, nameHi: w.nameHi || '', rate: w.rate }));
 const range = (name, today) => name === 'week' ? { from: weekStart(today), to: addDaysISO(weekStart(today), 6) } : name === 'month' ? { from: `${today.slice(0, 7)}-01`, to: `${today.slice(0, 7)}-31` } : { from: '0000-01-01', to: '9999-12-31' };
 const addDaysISO = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+// "AI ears": a recorded sentence in any language -> text the app understands (see server/hear.js)
+const hearUse = new Map();
+app.post('/api/hear', express.raw({ type: ['audio/wav', 'audio/x-wav'], limit: '1mb' }), async (req, res) => {
+  if (!hearEnabled()) return res.status(501).json({ error: 'key not set' });
+  const ip = req.ip || '';
+  const recent = (hearUse.get(ip) || []).filter((x) => Date.now() - x < 60000);
+  if (recent.length >= 60) return bad(res, 'too many requests, wait a minute', 429);
+  hearUse.set(ip, [...recent, Date.now()]);
+  if (hearUse.size > 5000) hearUse.clear();
+  if (!okWav(req.body)) return bad(res, 'send a short WAV recording', 400);
+  try {
+    res.json(await hear(req.body, { hint: req.get('x-screen-lang') === 'en' ? 'en' : 'hi' }));
+  } catch (e) {
+    res.status(e.status && e.status < 600 ? e.status : 502).json({ error: e.message });
+  }
+});
+
 app.post('/api/ai/:task', async (req, res) => {
   if (!brainEnabled()) return res.status(501).json({ error: 'key not set' });
   const ip = req.ip || '';
@@ -491,7 +509,7 @@ app.post('/api/ai/:task', async (req, res) => {
     } else if (task === 'worker_summary') {
       const w = db.workers.find((x) => x.id === (req.onlyWorker || ctx.workerId));
       if (!w) return bad(res, 'worker not found', 404);
-      input = { today, lang: ['hi', 'bho', 'en'].includes(ctx.lang) ? ctx.lang : w.language || 'hi', period: { name: ctx.period || 'all', ...range(ctx.period, today) }, worker: { name: w.name, nameHi: w.nameHi || '', rate: w.rate },
+      input = { today, lang: ctx.lang === 'en' || (!ctx.lang && w.language === 'en') ? 'en' : 'hi', period: { name: ctx.period || 'all', ...range(ctx.period, today) }, worker: { name: w.name, nameHi: w.nameHi || '', rate: w.rate },
         attendance: db.attendance.filter((a) => a.workerId === w.id).map((a) => ({ date: a.date, status: a.status, extra: a.extra || 0, ...(a.rate != null ? { rate: a.rate } : {}) })),
         money: db.money.filter((m) => m.workerId === w.id).map((m) => ({ date: m.date, type: m.type, amount: m.amount })) };
     } else if (task === 'ask') {

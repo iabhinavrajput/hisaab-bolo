@@ -25,6 +25,7 @@ export default function Settings({ ctx }) {
         </label>
         <label className="inline">{lang === 'en' ? 'Speech recognition language' : 'आवाज़ पहचान की भाषा'}
           <select value={sttLang} onChange={(e) => setSttLang(e.target.value)}>
+            <option value="auto">{t.sttAuto}{db?.ai?.hear ? '' : ` (${t.keyNotSet})`}</option>
             <option value="hi-IN">हिंदी / Hinglish (hi-IN)</option>
             <option value="en-IN">English / Hinglish (en-IN)</option>
           </select>

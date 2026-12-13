@@ -7,6 +7,8 @@ import { runs, workerMoney, crewMoney, crewDays, monthGrid } from '../src/lib/in
 import { summaryText, dayText, workerReply } from '../src/lib/ledger.js';
 import { parseWorkerQuery } from '../src/lib/worker.js';
 import { detectIntent, tokenize } from '../src/lib/parser.js';
+import { toWav } from '../src/lib/voice.js';
+import { okWav } from '../server/hear.js';
 
 const T = '2026-12-12'; // a Saturday
 const workers = [
@@ -94,7 +96,10 @@ test('summaries: money bars, runs and the spoken words', () => {
   assert.match(summaryText(db, db.workers[3], 'all', T), /₹1,275 बाकी/);
   assert.match(summaryText(db, db.workers[2], 'all', T), /₹800 ज़्यादा/);
   assert.match(dayText(db, db.workers[3], '2026-12-08'), /पूरा दिन.*₹300 एडवांस/);
-  assert.match(workerReply(db, { ...db.workers[3], language: 'bho' }, 'summary', T, { period: 'all' }).text, /बाकी बा/);
+  // Hindi and English for now: a worker once set to Bhojpuri hears Hindi
+  const bhoText = workerReply(db, { ...db.workers[3], language: 'bho' }, 'summary', T, { period: 'all' }).text;
+  assert.match(bhoText, /बाकी/);
+  assert.doesNotMatch(bhoText, /बाकी बा/);
 });
 
 test('backup rules: "पूरा हिसाब बताओ" is the summary on both sides', () => {
@@ -119,4 +124,73 @@ test('AI guessed one of two Rameshes from just "Ramesh": the app asks which one'
   const q = toDraft({ action: 'entry', date: T, others: 'absent', items: [item({ workerId: 'w1', heardName: 'Ramesh Yadav', status: 'full' })] }, workers, T, 'Ramesh Yadav came');
   assert.equal(q.ambiguous.length, 0);
   assert.equal(q.items.w1.status, 'full');
+});
+
+test("a new worker's phone is taken only as it was said", async () => {
+  const { heardPhone, phoneTried } = await import('../src/lib/brain.js');
+  assert.equal(heardPhone('9876543210', 'number hai 98765 43210'), '9876543210');
+  assert.equal(heardPhone('+91 98765 43210', 'phone +91 98765 43210'), '9876543210');
+  assert.equal(heardPhone('9876543210', 'नंबर नौ आठ सात छह पांच चार तीन दो एक शून्य'), '9876543210');
+  assert.equal(heardPhone('9876543210', 'his number is nine eight seven six five four three two one zero'), '9876543210');
+  assert.equal(heardPhone('9876543210', 'haan theek hai'), ''); // never made up
+  assert.equal(heardPhone('9123456789', 'number 98765 43210'), '9876543210'); // what was heard wins
+  assert.equal(phoneTried('phone 98765 4321'), true); // 9 digits: the app says so
+  assert.equal(phoneTried('600 roz'), false);
+});
+
+test('"Yadav wala" picks Ramesh Yadav; a shared name or both names picks nobody', async () => {
+  const { pickedOption } = await import('../src/lib/brain.js');
+  const two = [{ id: 'w1', name: 'Ramesh Yadav', nameHi: 'रमेश यादव' }, { id: 'w2', name: 'Ramesh Kumar', nameHi: 'रमेश कुमार' }];
+  assert.equal(pickedOption(two, 'Yadav wala'), 'w1');
+  assert.equal(pickedOption(two, 'the Kumar one'), 'w2');
+  assert.equal(pickedOption(two, 'यादव वाला'), 'w1');
+  assert.equal(pickedOption(two, 'Ramesh'), null);
+  assert.equal(pickedOption(two, 'Yadav aur Kumar dono'), null);
+  assert.equal(pickedOption(two, 'nahi, Pappu poora din tha'), null);
+});
+
+test('a correction never puts money on someone who was not named', async () => {
+  const { unsaidMoney } = await import('../src/lib/brain.js');
+  const ws = [{ id: 'w1', name: 'Ramesh Yadav', nameHi: 'रमेश यादव' }, { id: 'w3', name: 'Suresh Pal', nameHi: 'सुरेश पाल' }, { id: 'g', name: 'Gopal' }];
+  const item = (id, m = {}) => ({ key: id, workerId: id, status: 'full', advance: 0, payment: 0, deduction: 0, ...m });
+  const prev = { order: ['w1', 'w3', 'g'], items: { w1: item('w1'), w3: item('w3', { advance: 300 }), g: item('g') } };
+  const all300 = () => ({ order: ['w1', 'w3', 'g'], items: { w1: item('w1', { advance: 300 }), w3: item('w3', { advance: 300 }), g: item('g', { advance: 300 }) } });
+  let n = all300();
+  assert.deepEqual(unsaidMoney(prev, n, 'teen sau', ws), ['w1', 'g']);
+  assert.equal(n.items.w1.advance, 0); assert.equal(n.items.g.advance, 0); assert.equal(n.items.w3.advance, 300);
+  n = all300();
+  assert.deepEqual(unsaidMoney(prev, n, 'Gopal ko bhi teen sau', ws), ['w1']);
+  assert.equal(n.items.g.advance, 300);
+  n = all300();
+  assert.deepEqual(unsaidMoney(prev, n, 'sabko teen sau advance', ws), []);
+  n = all300();
+  assert.deepEqual(unsaidMoney(prev, n, 'three hundred', ws, 'w1'), ['g']); // the app had asked about w1
+  // "advance nahi payment tha": the same money moved, kept
+  n = { order: ['w1', 'w3', 'g'], items: { w1: item('w1'), w3: item('w3', { payment: 300 }), g: item('g') } };
+  assert.deepEqual(unsaidMoney(prev, n, 'advance nahi payment tha', ws), []);
+});
+
+test('names written from Hindi sounds read the usual way', async () => {
+  const { niceName } = await import('../src/lib/brain.js');
+  assert.equal(niceName('Raamoo'), 'Ramu');
+  assert.equal(niceName('Raajoo'), 'Raju');
+  assert.equal(niceName('Gopaal'), 'Gopal');
+  assert.equal(niceName('Aayush'), 'Ayush');
+  assert.equal(niceName('Ramesh Yadav'), 'Ramesh Yadav');
+  assert.equal(niceName('Pooja Deepak'), 'Pooja Deepak');
+  assert.equal(niceName('रामू'), 'रामू');
+});
+
+test('AI ears: the recording becomes a 16 kHz WAV the server takes, junk is refused', async () => {
+  const rate = 48000;
+  const piece = new Float32Array(4096).map((_, i) => Math.sin(i / 10) * 0.5);
+  const chunks = Array.from({ length: 24 }, () => piece); // about 2 s
+  const wav = Buffer.from(await toWav(chunks, rate).arrayBuffer());
+  assert.equal(wav.readUInt32LE(24), 16000);
+  assert.equal(wav.length, 44 + Math.floor((24 * 4096) / 3) * 2);
+  assert.ok(okWav(wav));
+  const cut = Buffer.from(await toWav(chunks, rate, rate).arrayBuffer()); // only the first second
+  assert.equal(cut.length, 44 + 16000 * 2);
+  assert.ok(!okWav(Buffer.from('hello')));
+  assert.ok(!okWav(Buffer.concat([Buffer.from('RIFF....JUNK'), Buffer.alloc(8000)])));
 });

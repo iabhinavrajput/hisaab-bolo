@@ -37,7 +37,7 @@ export default function Workers({ ctx }) {
               <button className="lrow" onClick={() => setOpen(isOpen ? null : w.id)}>
                 <div>
                   <b>{nm(w)}</b>
-                  <small>{formatINR(w.rate)}/{lang === 'en' ? 'day' : 'दिन'} · {t.langs[w.language]}</small>
+                  <small>{formatINR(w.rate)}/{lang === 'en' ? 'day' : 'दिन'} · {t.langs[w.language === 'en' ? 'en' : 'hi']}</small>
                 </div>
                 <div className="right">
                   <span>{t.thisWeek}: {s.days} {t.days}</span>
@@ -96,7 +96,7 @@ function Detail({ ctx, w, onCert }) {
       <MoneyBar m={workerMoney(db, w, 'all', today)} t={t} />
       <div className="row wrap">
         <label className="inline">{t.rate} ₹<input inputMode="numeric" value={rate} onChange={(e) => setRate(e.target.value.replace(/\D/g, ''))} onBlur={() => Number(rate) !== w.rate && saveField({ rate: Number(rate) })} /></label>
-        <label className="inline">{t.language}<select value={w.language} onChange={(e) => saveField({ language: e.target.value })}>{Object.entries(t.langs).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+        <label className="inline">{t.language}<select value={w.language === 'en' ? 'en' : 'hi'} onChange={(e) => saveField({ language: e.target.value })}>{Object.entries(t.langs).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
         <label className="inline">{t.phone}<input inputMode="numeric" maxLength={10} defaultValue={w.phone || ''} key={w.phone || ''} onBlur={(e) => { const v = e.target.value.replace(/\D/g, ''); if (v !== (w.phone || '')) saveField({ phone: v }); }} /></label>
         <button className="btn small ghost" onClick={() => { if (window.confirm(t.confirmRemoveTap(ctx.lang === 'en' ? w.name : w.nameHi || w.name))) saveField({ inactive: true }); }}><Icon name="removeUser" /> {t.removeWorker}</button>
       </div>

@@ -3,7 +3,7 @@
 // toDraft(): turn the model's entry into the review draft the Today screen shows, with guards:
 //   a worker must have been named (by a name that sounds like his), and an amount must have been said.
 import { api } from './api.js';
-import { parseDaily, tokenize, readNumber } from './parser.js';
+import { parseDaily, tokenize, readNumber, parseAddWorker } from './parser.js';
 import { soundsLike } from './translit.js';
 import { addDays } from './ledger.js';
 
@@ -31,7 +31,30 @@ export function saidNumbers(text) {
 
 const roman = (s) => tokenize(s || '').map((x) => x.roman).filter(Boolean);
 const titleCase = (s) => s.replace(/\b[a-z]/g, (c) => c.toUpperCase());
+// A name written from Hindi sounds reads the way people spell it: "Raamoo" -> "Ramu", "Gopaal" -> "Gopal"
+export const niceName = (s) => String(s || '').trim().split(/\s+/).map((w) => (/^[a-z]+$/i.test(w) ? w.replace(/aa/gi, (m) => m[0]).replace(/oo$/i, 'u') : w)).join(' ');
 // the words used for him sound like his name (first name, surname or Hindi name)
+// A new worker's phone number, only as it was said. Our own reader goes first ("98765 43210",
+// "+91 ...", "नौ आठ सात ..."); the model's number counts only when those digits were heard
+// (or the number was said in words), so a number is never made up.
+const PHONE_WORD = /(phone|fon|mobile|mobail|number|nambar|nanbar|नंबर|नम्बर|फ़ोन|फोन|मोबाइल)/i;
+export function heardPhone(aiPhone, text) {
+  const own = parseAddWorker(String(text || '')).phone;
+  if (own) return own;
+  let p = String(aiPhone || '').replace(/\D/g, '');
+  if (p.length === 12 && p.startsWith('91')) p = p.slice(2);
+  if (p.length === 11 && p.startsWith('0')) p = p.slice(1);
+  if (!/^[6-9]\d{9}$/.test(p)) return '';
+  const digits = String(text || '').replace(/\D/g, '');
+  if (digits.includes(p)) return p;
+  return !digits.length && PHONE_WORD.test(String(text || '')) ? p : '';
+}
+// he said a number for the phone, but it is not a 10-digit mobile number
+export function phoneTried(text) {
+  const s = String(text || '');
+  return PHONE_WORD.test(s) && s.replace(/\D/g, '').length >= 5 && !parseAddWorker(s).phone;
+}
+
 export function namedAs(heard, w) {
   const said = roman(heard);
   const his = [...roman(w.name), ...roman(w.nameHi)];
@@ -116,7 +139,7 @@ export function toDraft(out, workers, today, heardText, prev = null) {
       key = `amb:${roman(heard).join('') || cands.join('')}`;
       if (!p.ambiguous.some((a) => a.key === key)) p.ambiguous.push({ key, candidates: cands, heard: heard || (active.find((w) => w.id === cands[0])?.name.split(' ')[0] ?? '') });
     } else if (heard || raw.nameRoman) {
-      const name = titleCase(String(raw.nameRoman || roman(heard).join(' ')).trim().slice(0, 40));
+      const name = niceName(titleCase(String(raw.nameRoman || roman(heard).join(' ')).trim().slice(0, 40)));
       if (!name) continue;
       key = `new:${name.toLowerCase().replace(/[^a-z]/g, '')}`;
       if (!p.unknown.some((u) => u.key === key)) p.unknown.push({ key, heard: heard || name, name });
@@ -148,4 +171,33 @@ export function toDraft(out, workers, today, heardText, prev = null) {
   p.understood = p.order.length > 0;
   p.source = 'ai';
   return p;
+}
+
+// "which Ramesh?" -> "Yadav wala": the one worker whose own name words were said (words the
+// options share, like "Ramesh", do not count), or null when it is not clear
+export function pickedOption(workers, text) {
+  const said = ` ${String(text || '').toLowerCase().replace(/[^\p{L}\p{M}\s]/gu, ' ').replace(/\s+/g, ' ')} `;
+  const all = workers.map((w) => `${w?.name || ''} ${w?.nameHi || ''}`.toLowerCase().split(/\s+/).filter((x) => x.length > 1));
+  const hits = workers.filter((w, i) => all[i].some((x) => !all.some((ws, j) => j !== i && ws.includes(x)) && said.includes(` ${x} `)));
+  return hits.length === 1 ? hits[0].id : null;
+}
+
+// In a correction, money that appears on a worker whose name was not said in that sentence is a guess
+// ("teen sau" alone must not give everyone ₹300). Such new money is taken back and the keys returned.
+// Changing an amount he already had ("300 nahi 400", "advance nahi payment tha") and "sabko 300" are kept.
+const EVERYONE = /\b(sab|sabko|sabhi|sabhiko|sabka|sabke|everyone|everybody|all|each)\b|(सब|सभी|हर\s?एक)/i;
+export function unsaidMoney(prev, next, text, workers, asked = null) {
+  if (!prev || !next || EVERYONE.test(String(text || ''))) return [];
+  const sum = (it) => (it ? (it.advance || 0) + (it.payment || 0) + (it.deduction || 0) : 0);
+  const out = [];
+  for (const k of next.order || []) {
+    const it = next.items[k];
+    if (!it || !sum(it) || sum(prev.items?.[k]) || k === asked) continue; // asked: the one the app just asked about
+    const w = (workers || []).find((x) => x.id === it.workerId);
+    const names = w ? [w.name, w.nameHi, ...String(w.name || '').split(' '), ...String(w.nameHi || '').split(' ')].filter((x) => x && x.length > 1) : [];
+    if (names.some((n) => inSpeech(n, text))) continue;
+    it.advance = 0; it.payment = 0; it.deduction = 0;
+    out.push(k);
+  }
+  return out;
 }

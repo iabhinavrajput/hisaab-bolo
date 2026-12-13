@@ -477,3 +477,52 @@ button.hero2 { cursor: pointer; }
 .hero2-foot { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; }
 .hero2-foot:empty { display: none; }
 @media (max-width: 380px) { .hero2 { grid-template-columns: 40px 1fr auto; column-gap: 10px; } .hero2-badge { width: 40px; height: 40px; } .hero2-num { font-size: 1.9rem; } }
+
+/* ================= clean mobile layout for Summary and Settle ================= */
+.clean { gap: 12px; }
+.clean .card, .clean .scard, .clean .hero2 { box-shadow: none; }
+.page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.page-head h2 { margin: 2px 0 2px; font-size: 1.35rem; }
+.page-head .muted-text { display: flex; align-items: center; gap: 6px; }
+.speak-btn { width: 44px; height: 44px; color: var(--accent); flex-shrink: 0; }
+.ai-line { margin: 0; font-size: .78rem; color: var(--muted); display: flex; align-items: center; gap: 5px; }
+.ai-line .ic { color: #7a63c9; }
+
+/* label on the left, amount on the right */
+.facts { margin: 0; display: flex; flex-direction: column; }
+.facts > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 10px 0; border-top: 1px solid var(--grid); }
+.facts dt { color: var(--ink-2); font-size: .92rem; }
+.facts dt small { color: var(--muted); font-size: .78rem; margin-left: 4px; }
+.facts dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.facts .owes dd { color: var(--t-owes); }
+.hero2-foot .facts > div { padding: 8px 0; }
+.hero-pay { width: 100%; min-height: 50px; font-size: 1rem; margin-top: 4px; }
+
+/* the settle mic as one short row */
+.voice-row { padding: 10px 14px; }
+.voice-row .mic-wrap { display: grid; grid-template-columns: 60px 1fr; column-gap: 14px; row-gap: 2px; align-items: center; justify-items: start; padding: 0; }
+.voice-row .mic { width: 60px; height: 60px; grid-row: 1 / span 4; box-shadow: 0 4px 12px rgba(180, 83, 42, .25); }
+.voice-row .mic svg { width: 26px; height: 26px; }
+.voice-row .mic-label { font-size: .9rem; font-weight: 600; text-align: left; line-height: 1.35; color: var(--ink); }
+.voice-row .link { padding: 4px 0; font-size: .85rem; }
+.voice-row .meter, .voice-row .interim, .voice-row .type-box { grid-column: 2; width: 100%; }
+
+/* one worker in the weekly settlement */
+.clean .scard { padding: 12px 14px; gap: 10px; border-radius: 14px; }
+.scard-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.scard-name b { font-size: 1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scard-name small { color: var(--muted); font-size: .8rem; }
+.clean .scard-top b { flex: initial; }
+.clean .wdots { grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.clean .wdot i { width: 100%; max-width: 34px; height: 26px; border-radius: 7px; font-size: .8rem; }
+.clean .scard-keys { gap: 2px 12px; font-size: .82rem; color: var(--muted); }
+.clean .scard-keys b { color: var(--ink); font-weight: 650; font-variant-numeric: tabular-nums; }
+.clean .scard-foot { align-items: center; padding-top: 8px; border-top: 1px solid var(--grid); }
+.scard-acts { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.scard-acts .listen { width: 40px; height: 40px; }
+.pay-one { min-height: 40px; padding: 6px 14px; border-color: var(--accent); color: var(--accent); background: var(--card); }
+
+/* worker list on the summary */
+.clean .who-list .listen { width: 36px; height: 36px; border: 0; background: var(--surface-2); font-size: 1rem; }
+@media (max-width: 360px) { .clean .scard-foot { flex-wrap: wrap; } .scard-acts { margin-left: auto; } }
+.clean .scard .scard-name b { color: var(--ink); }

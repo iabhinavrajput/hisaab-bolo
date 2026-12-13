@@ -79,6 +79,19 @@ export function liveUpdates(onChange, onStatus = () => {}) {
   return () => ctrl.abort();
 }
 
+// "AI ears": a recorded WAV -> { lang, heard, text } (server/hear.js)
+export async function hearAudio(wav, screenLang, signal) {
+  const res = await fetch('/api/hear', {
+    method: 'POST',
+    headers: { ...headersFor(book), 'content-type': 'audio/wav', 'x-screen-lang': screenLang === 'en' ? 'en' : 'hi' },
+    body: wav,
+    signal,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { const err = new Error(data.error || `HTTP ${res.status}`); err.status = res.status; throw err; }
+  return data;
+}
+
 export async function api(method, url, body, inBook = book) {
   const res = await fetch(url, {
     method,

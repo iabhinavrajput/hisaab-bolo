@@ -3,7 +3,7 @@ import { useAiSummary, merged } from '../lib/useAiSummary.js';
 import { formatINR } from '../lib/ledger.js';
 import Icon from '../components/Icon.jsx';
 import { crewMoney, crewDays } from '../lib/insights.js';
-import { MoneyBar, PaidMeter, CrewDaysChart, Listen, Stat, Avatar, Hero } from '../components/Charts.jsx';
+import { MoneyBar, PaidMeter, CrewDaysChart, Listen, Avatar, Hero } from '../components/Charts.jsx';
 
 // The contractor's whole picture: what he gave, who is paid up, what he still owes.
 export default function Summary({ ctx }) {
@@ -38,10 +38,13 @@ export default function Summary({ ctx }) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <div className="screen report">
-      <div className="row between">
-        <h2><Icon name="report" /> {v.report} {aiEnabled && <span className="ai-tag"><Icon name="ai" /> {loading ? v.aiThinking : ai ? v.aiMade : v.aiOff}</span>}</h2>
-        <button type="button" className="btn primary small" onClick={sayAll}><Icon name="speak" /> {v.listen}</button>
+    <div className="screen report clean">
+      <div className="page-head">
+        <div>
+          <h2>{v.report}</h2>
+          {aiEnabled && <p className="ai-line"><Icon name="ai" /> {loading ? v.aiThinking : ai ? v.aiMade : v.aiOff}</p>}
+        </div>
+        <button type="button" className="icon-btn speak-btn" onClick={sayAll} aria-label={v.listen} title={v.listen}><Icon name="speak" /></button>
       </div>
       <div className="seg" role="tablist">
         {['week', 'month', 'all'].map((p) => <button type="button" key={p} role="tab" aria-selected={period === p} className={period === p ? 'on' : ''} onClick={() => setPeriod(p)}>{v[p]}</button>)}
@@ -58,17 +61,15 @@ export default function Summary({ ctx }) {
         </Hero>
       )}
 
-      <div className="kpis">
-        <Stat icon="cash" tone="paid" label={v.given} value={formatINR(c.given)} note={v.whenWord[period]}>{check('given')}</Stat>
-        <Stat icon="wage" tone="earned" label={v.wageBill} value={formatINR(c.earned)} note={v.whenWord[period]}>{check('earned')}</Stat>
-        <Stat icon="coins" tone="advance" label={v.advance} value={formatINR(c.advance)} note={`${v.paid} ${formatINR(c.paid)}`} />
-        <Stat icon="warn" tone="owes" label={v.owedBack} value={formatINR(all.owed)} note={v.people(all.withOwe)}>{check('owed')}</Stat>
-      </div>
-
-      <div className="card viz-card">
+      <section className="card viz-card">
         <h4>{v.moneyGoes}</h4>
         <MoneyBar m={{ payment: (period === 'all' ? c : all0).paid, advance: (period === 'all' ? c : all0).advance, deduction: all0.deduction, due: all.due, owes: all.owed, earned: (period === 'all' ? c : all0).earned }} t={t} />
-      </div>
+        <dl className="facts">
+          <div><dt>{v.given} <small>{v.whenWord[period]}</small></dt><dd>{formatINR(c.given)}{check('given')}</dd></div>
+          <div><dt>{v.wageBill} <small>{v.whenWord[period]}</small></dt><dd>{formatINR(c.earned)}{check('earned')}</dd></div>
+          {(all.owed > 0 || 'owed' in checks) && <div className="owes"><dt>{v.owedBack} <small>{v.people(all.withOwe)}</small></dt><dd>{formatINR(all.owed)}{check('owed')}</dd></div>}
+        </dl>
+      </section>
 
       <div className="card viz-card">
         <h4>{v.crewTitle}</h4>

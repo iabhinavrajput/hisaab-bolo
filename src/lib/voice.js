@@ -4,6 +4,41 @@ import { moodOf } from './voiceMood.js';
 // app can tell "too noisy" apart from "nothing said".
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { speechPlan } from './tts.js';
+import { hearAudio } from './api.js';
+
+// ---- "AI ears" ------------------------------------------------------------------
+// Chrome's recognizer hears one language at a time. Here the app records the sentence itself and the
+// server's AI hears it in any language. On any failure, Chrome's recognizer hears for the next 10 minutes.
+export const recordSupported = typeof window !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia) && Boolean(window.AudioContext || window.webkitAudioContext);
+let earsRestUntil = 0;
+export const earsResting = () => Date.now() < earsRestUntil;
+
+// 16 kHz mono 16-bit WAV from the recorded pieces
+export function toWav(chunks, rate, upto = Infinity) {
+  let n = 0;
+  for (const c of chunks) n += c.length;
+  n = Math.min(n, upto);
+  const all = new Float32Array(n);
+  let o = 0;
+  for (const c of chunks) { if (o >= n) break; const part = c.subarray(0, n - o); all.set(part, o); o += part.length; }
+  const step = rate / 16000;
+  const m = Math.floor(n / step);
+  const buf = new ArrayBuffer(44 + m * 2);
+  const v = new DataView(buf);
+  const str = (at, x) => { for (let k = 0; k < x.length; k++) v.setUint8(at + k, x.charCodeAt(k)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + m * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, 'data'); v.setUint32(40, m * 2, true);
+  for (let i = 0; i < m; i++) {
+    // average the samples that fall into this one (a simple low-pass before thinning out)
+    const a = Math.floor(i * step); const b = Math.max(a + 1, Math.floor((i + 1) * step));
+    let s = 0; for (let k = a; k < b && k < n; k++) s += all[k];
+    const x = Math.max(-1, Math.min(1, s / (b - a)));
+    v.setInt16(44 + i * 2, x < 0 ? x * 32768 : x * 32767, true);
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
 
 export const SR = typeof window !== 'undefined' ? window.SpeechRecognition || window.webkitSpeechRecognition : null;
 export const sttSupported = Boolean(SR);
@@ -28,6 +63,7 @@ export function addFinal(finals, text) {
 export function useVoice() {
   const [listening, setListening] = useState(false);
   const [ready, setReady] = useState(false); // the microphone is really on: speak now
+  const [hearing, setHearing] = useState(false); // AI ears: the sentence is with the AI
   const [interim, setInterim] = useState('');
   const [level, setLevel] = useState(0);
   const [log, setLog] = useState([]);
@@ -35,6 +71,8 @@ export function useVoice() {
   const meter = useRef(null);
   const handlers = useRef({});
   const held = useRef(false);
+  const alive = useRef(false); // Chrome really started this session (its start or audio signal came)
+  const ears = useRef(null); // the AI-ears recording in progress
   const note = (...a) => { if (DEBUG) setLog((l) => [...l.slice(-9), `${new Date().toLocaleTimeString('en-IN')} ${a.join(' ')}`]); };
 
   const stopMeter = () => {
@@ -75,7 +113,10 @@ export function useVoice() {
   };
 
   const finish = () => {
+    alive.current = false;
+    ears.current = null;
     rec.current = null;
+    setHearing(false);
     setListening(false);
     setReady(false);
     setInterim('');
@@ -84,12 +125,14 @@ export function useVoice() {
 
   const stop = useCallback(() => {
     held.current = false;
+    if (ears.current) { ears.current.end('done'); return; }
     try { rec.current?.stop(); } catch { /* already stopped */ }
   }, []);
 
   // Stop and throw away whatever was heard (used when leaving a screen).
   const cancel = useCallback(() => {
     held.current = false;
+    if (ears.current) { ears.current.end('cancel'); ears.current.abort?.(); }
     const r = rec.current;
     rec.current = null;
     try { r?.abort(); } catch { /* already stopped */ }
@@ -122,10 +165,20 @@ export function useVoice() {
       setReady(true);
       if (isTouch) navigator.vibrate?.(30); // a small buzz: speak now
     };
-    r.onstart = () => markReady('start');
-    r.onaudiostart = () => { gotAudio = true; markReady('audio'); };
+    r.onstart = () => { if (rec.current === r) alive.current = true; markReady('start'); };
+    r.onaudiostart = () => { gotAudio = true; if (rec.current === r) alive.current = true; markReady('audio'); };
     setTimeout(() => markReady('timer'), 800);
-    r.onspeechstart = () => note('speech');
+    // Chrome sometimes takes start() and then does nothing at all: no start, no sound, no end.
+    // The screen would say "listening" forever. No sign of life in 3 s: start a fresh session.
+    setTimeout(() => {
+      if (rec.current !== r || alive.current || finals.length || live) return;
+      note('no start signal', `retry ${attempt + 1}`);
+      try { r.abort(); } catch { /* already gone */ }
+      if (attempt < 2) begin(opts, attempt + 1, finals);
+      else { finish(); handlers.current.onError?.('busy'); }
+    }, 3000);
+    r.onspeechstart = () => { if (rec.current === r) alive.current = true; note('speech'); };
+    r.onsoundstart = () => { if (rec.current === r) alive.current = true; };
     r.onresult = (e) => {
       if (rec.current !== r) return;
       live = '';
@@ -156,6 +209,7 @@ export function useVoice() {
       else handlers.current.onError?.(loudShare > 0.3 ? 'noisy' : 'no-speech');
     };
     rec.current = r;
+    alive.current = false;
     note('start', attempt ? `retry ${attempt}` : '');
     try {
       r.start();
@@ -166,10 +220,155 @@ export function useVoice() {
     }
   };
 
-  const start = useCallback(({ lang = 'hi-IN', continuous = true, onFinal, onError } = {}) => {
-    if (!SR) { onError?.('unsupported'); return; }
+  // AI ears: record with our own microphone, end on a pause (or on release while held), send to the AI
+  const record = async (opts) => {
+    const my = { ended: false, end: () => { my.ended = true; } };
+    ears.current = my;
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    } catch (e) {
+      if (ears.current !== my) return;
+      finish();
+      handlers.current.onError?.(e?.name === 'NotAllowedError' || e?.name === 'SecurityError' ? 'not-allowed' : 'audio-capture');
+      return;
+    }
+    if (ears.current !== my || my.ended) { stream.getTracks().forEach((x) => x.stop()); return; }
+    const C = window.AudioContext || window.webkitAudioContext;
+    const ctx = new C();
+    if (ctx.state === 'suspended') await ctx.resume().catch(() => {});
+    const src = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(4096, 1, 1);
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+    const rate = ctx.sampleRate;
+    const chunks = [];
+    let got = 0;
+    let lastLoudAt = 0; // samples
+    let spoke = false;
+    let loudBlocks = 0;
+    let floorSum = 0;
+    let floorN = 0;
+    let floor = null;
+    let peak = 0;
+    const began = performance.now();
+    // live words under the mic while speaking (laptop Chrome): the browser's recognizer runs alongside
+    // only to show them; the AI's text is the one used. Phones skip it: two mics there make Chrome miss words.
+    let preview = null;
+    let restarts = 0;
+    const showLive = () => {
+      if (!SR || isTouch || my.ended || restarts++ > 15) return;
+      const p = new SR();
+      p.lang = opts.lang || 'hi-IN';
+      p.continuous = true;
+      p.interimResults = true;
+      let done = '';
+      p.onresult = (e) => {
+        if (my.ended || preview !== p) return;
+        let live = '';
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          if (e.results[i].isFinal) done = `${done} ${e.results[i][0].transcript}`.trim();
+          else live += e.results[i][0].transcript;
+        }
+        setInterim(`${opts.carry || ''} ${done} ${live}`.replace(/\s+/g, ' ').trim());
+      };
+      // Chrome stops after a pause: start again while still recording, keeping the words shown
+      p.onend = () => { if (preview === p && !my.ended) { opts.carry = `${opts.carry || ''} ${done}`.trim(); setTimeout(showLive, 50); } };
+      p.onerror = () => {};
+      preview = p;
+      try { p.start(); } catch { preview = null; }
+    };
+    const close = () => {
+      const p = preview;
+      preview = null;
+      try { p?.abort(); } catch { /* gone */ }
+      try { proc.disconnect(); src.disconnect(); mute.disconnect(); } catch { /* gone */ }
+      stream.getTracks().forEach((x) => x.stop());
+      ctx.close().catch(() => {});
+      setLevel(0);
+    };
+    my.end = async (why) => {
+      if (my.ended) return;
+      my.ended = true;
+      close();
+      if (why === 'cancel') return;
+      const h = handlers.current;
+      if (!spoke) { note('ears', 'nothing said', `blocks=${chunks.length} max=${peak.toFixed(3)} floor=${(floor ?? 0).toFixed(3)} ${ctx.state}`); finish(); h.onError?.('no-speech'); return; }
+      setReady(false);
+      setHearing(true);
+      // keep a little after the last loud moment, drop the long silence at the end
+      const wav = toWav(chunks, rate, lastLoudAt + Math.round(rate * 0.5));
+      const ctl = new AbortController();
+      my.abort = () => ctl.abort();
+      const t0 = performance.now();
+      try {
+        const r = await hearAudio(wav, opts.screen, ctl.signal);
+        note('ears', r.lang || '-', `${Math.round(performance.now() - t0)}ms`, r.text || '(empty)');
+        if (ears.current !== my) return;
+        finish();
+        if (r.text) h.onFinal?.(r.text, { heardLang: r.lang, heard: r.heard });
+        else h.onError?.('no-speech');
+      } catch (e) {
+        note('ears failed', e?.status || e?.name || '');
+        if (ears.current !== my) return;
+        finish();
+        if (e?.name === 'AbortError') return;
+        if (e?.status !== 429) earsRestUntil = Date.now() + 10 * 60 * 1000; // Chrome hears from now on
+        h.onError?.(e instanceof TypeError ? 'network' : 'again');
+      }
+    };
+    my.abort = () => {};
+    proc.onaudioprocess = (ev) => {
+      if (my.ended) return;
+      const d = ev.inputBuffer.getChannelData(0);
+      chunks.push(new Float32Array(d));
+      got += d.length;
+      let s = 0;
+      for (let k = 0; k < d.length; k++) s += d[k] * d[k];
+      const rms = Math.sqrt(s / d.length);
+      if (rms > peak) peak = rms;
+      setLevel(Math.min(1, rms * 8));
+      const ms = performance.now() - began;
+      if (ms < 300) { floorSum += rms; floorN++; return; } // the room's own noise, before speaking
+      if (floor === null) floor = Math.min(0.02, floorN ? floorSum / floorN : 0.005);
+      if (rms > Math.max(0.012, floor * 3)) {
+        loudBlocks++;
+        lastLoudAt = got;
+        if (!spoke && loudBlocks >= 2) { spoke = true; note('speech'); }
+      }
+      const quiet = (got - lastLoudAt) / rate;
+      if (got / rate > 20) my.end('done'); // the longest sentence we send
+      else if (held.current) return; // still pressed: not done yet
+      else if (spoke && quiet > (opts.continuous ? 1.6 : 1.1)) my.end('done');
+      else if (!spoke && ms > 7000) my.end('no-speech');
+    };
+    src.connect(proc);
+    proc.connect(mute);
+    mute.connect(ctx.destination);
+    alive.current = true;
+    note('ears on', `${rate}Hz`);
+    setReady(true);
+    showLive();
+    if (isTouch) navigator.vibrate?.(30);
+  };
+
+  const start = useCallback(({ lang = 'hi-IN', continuous = true, engine = 'chrome', screen = 'hi', onFinal, onError } = {}) => {
+    const useEars = engine === 'ai' && recordSupported && !earsResting();
+    note('listen', useEars ? 'ears' : 'chrome');
+    if (!SR && !useEars) { onError?.('unsupported'); return; }
     window.speechSynthesis?.cancel();
     handlers.current = { onFinal, onError };
+    if (ears.current) { const old = ears.current; old.end('cancel'); old.abort?.(); ears.current = null; }
+    if (useEars) {
+      try { rec.current?.abort(); } catch { /* gone */ }
+      rec.current = null;
+      stopMeter();
+      setListening(true);
+      setReady(false);
+      setInterim('');
+      record({ continuous, screen, lang });
+      return;
+    }
     setListening(true);
     setReady(false);
     setInterim('');
@@ -180,14 +379,17 @@ export function useVoice() {
     // Chrome allows one session at a time: wait until the old one has really ended.
     let started = false;
     const go = () => { if (!started) { started = true; begin({ lang, continuous }, 0); } };
-    prev.addEventListener('end', go, { once: true });
+    try { prev.addEventListener('end', go, { once: true }); } catch { /* the 400 ms timer below starts it */ }
     try { prev.abort(); } catch { go(); }
     setTimeout(go, 400);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => () => { try { rec.current?.abort(); } catch { /* noop */ } stopMeter(); }, []);
+  useEffect(() => () => { try { rec.current?.abort(); } catch { /* noop */ } ears.current?.end("cancel"); stopMeter(); }, []);
 
-  return { listening, ready, interim, level, log, start, stop, cancel, setHeld };
+  // true once Chrome has really started listening (not just the screen saying so)
+  const isAlive = useCallback(() => alive.current, []);
+
+  return { listening, ready, hearing, interim, level, log, start, stop, cancel, setHeld, isAlive };
 }
 
 // Chrome loads voices late: the first call often returns an empty list. Wait for it,

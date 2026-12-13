@@ -288,3 +288,10 @@ test('reading the demo never writes sample data', async () => {
   `], { env: { ...process.env, DATABASE_URL: '', OPENAI_API_KEY: '' } });
   assert.deepEqual(fs.readdirSync(fresh), []);
 });
+
+test('AI ears: no key means "key not set", and the state says it cannot hear', async () => {
+  const { json } = await call('GET', '/api/state');
+  assert.equal(json.ai.hear, false);
+  const r = await fetch(base + '/api/hear', { method: 'POST', headers: { 'content-type': 'audio/wav', 'x-book': 'demo' }, body: new Uint8Array(8000) });
+  assert.equal(r.status, 501);
+});

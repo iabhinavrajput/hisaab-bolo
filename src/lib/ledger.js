@@ -228,7 +228,7 @@ const T = {
   },
 };
 
-export const langOf = (w) => (T[w.language] ? w.language : 'hi');
+export const langOf = (w) => (w?.language === 'en' ? 'en' : 'hi'); // Hindi and English for now
 
 const prettyDate = (iso, lang) => {
   const d = new Date(iso + 'T12:00:00');

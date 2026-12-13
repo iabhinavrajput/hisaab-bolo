@@ -9,6 +9,11 @@ const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 // TTS_API_KEY, or the Gemini key already used for the AI parser
 const KEY = process.env.TTS_API_KEY || (/generativelanguage\.googleapis\.com/.test(process.env.OPENAI_BASE_URL || '') ? process.env.OPENAI_API_KEY || '' : '');
 const MODEL = process.env.TTS_MODEL || 'gemini-3.8-flash-lite-tts';
+// Each model has its own daily limit (Tier 1: 100 requests a day for flash-lite-tts). When one is used up,
+// the next one speaks, so the natural voice keeps going instead of falling back to the phone's voice.
+const MODELS = [...new Set([MODEL, process.env.TTS_FALLBACK_MODEL || 'gemini-3.8-flash-tts'].filter((m) => m && m !== 'none'))];
+const modelRest = new Map(); // model -> resting until (after a 429)
+const liveModel = () => MODELS.find((m) => !(Date.now() < (modelRest.get(m) || 0)));
 const VOICES = { female: process.env.TTS_VOICE_FEMALE || 'Sulafat', male: process.env.TTS_VOICE_MALE || 'Achird' };
 // English is spoken with an Indian English accent (Gemini voice library, en-IN customer-support voices)
 const VOICES_EN = { female: process.env.TTS_VOICE_EN_FEMALE || 'en-in-csagent-2', male: process.env.TTS_VOICE_EN_MALE || 'en-in-csagent-1' };
@@ -23,7 +28,7 @@ const STYLES = {
 };
 
 export const ttsEnabled = () => Boolean(KEY);
-export const ttsInfo = () => ({ enabled: ttsEnabled(), model: ttsEnabled() ? MODEL : null });
+export const ttsInfo = () => ({ enabled: ttsEnabled(), model: ttsEnabled() ? liveModel() || MODEL : null });
 
 // The same sentence is never made twice (most replies repeat: "सेव हो गया।", the questions)
 const cache = new Map();
@@ -42,7 +47,6 @@ function wav(pcm, rate = 24000) {
 // Raw 16-bit 24 kHz mono PCM for one sentence. With streaming, the first piece arrives in about
 // half a second, so the app starts speaking at once instead of waiting for the whole sentence.
 // onChunk gets each piece as it comes (or the whole sound at once from the cache).
-let restUntil = 0; // after "quota used up" (429), the phone's voice speaks for a while without asking again
 export async function streamPcm(text, gender = 'female', mood = 'warm', onChunk = () => {}) {
   if (!KEY) { const e = new Error('key not set'); e.status = 501; throw e; }
   const english = !/[\u0900-\u097F]/.test(text);
@@ -51,8 +55,9 @@ export async function streamPcm(text, gender = 'female', mood = 'warm', onChunk 
   const style = STYLES[mood] || STYLES.warm;
   const id = `${voice}|${mood}|${text}`;
   if (cache.has(id)) { const pcm = cache.get(id); onChunk(pcm); return pcm; }
-  if (Date.now() < restUntil) { const e = new Error('voice resting'); e.status = 503; throw e; }
-  const res = await fetch(`${GEMINI_BASE}/models/${MODEL}:streamGenerateContent?alt=sse`, {
+  const model = liveModel();
+  if (!model) { const e = new Error('voice resting'); e.status = 503; throw e; } // every model used up: the phone speaks
+  const res = await fetch(`${GEMINI_BASE}/models/${model}:streamGenerateContent?alt=sse`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': KEY },
     body: JSON.stringify({
@@ -63,9 +68,14 @@ export async function streamPcm(text, gender = 'female', mood = 'warm', onChunk 
   });
   if (!res.ok || !res.body) {
     // the provider's reason, never the key
-    const why = (await res.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 200);
-    console.error(`TTS failed (${res.status}) with model "${MODEL}": ${why}`);
-    if (res.status === 429) restUntil = Date.now() + 10 * 60 * 1000;
+    const full = (await res.text().catch(() => '')).replace(/\s+/g, ' ');
+    const why = full.slice(0, 200);
+    console.error(`TTS failed (${res.status}) with model "${model}": ${why}`);
+    if (res.status === 429) {
+      // a daily limit lasts until Google resets it (midnight Pacific): rest that model for an hour, else 10 minutes
+      modelRest.set(model, Date.now() + (/PerDay|per day/i.test(full) ? 60 : 10) * 60 * 1000);
+      if (liveModel()) { console.error(`TTS: switching to model "${liveModel()}"`); return streamPcm(text, gender, mood, onChunk); }
+    }
     // the Indian English voice was refused (not a quota problem): try once with the main voice
     if (voice === enVoice && [400, 404].includes(res.status)) { enBroken.add(enVoice); return streamPcm(text, gender, mood, onChunk); }
     const e = new Error('voice failed'); e.status = 502; throw e;

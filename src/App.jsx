@@ -43,7 +43,8 @@ export default function App() {
   const [pending, setPending] = useState(null);
   const [toastMsg, setToastMsg] = useState('');
   const [autoListen, setAutoListenState] = useState(store.get('hb_autolisten', true));
-  const [sttLang, setSttLangState] = useState(store.get('hb_stt', store.get('hb_lang', 'hi') === 'en' ? 'en-IN' : 'hi-IN'));
+  // 'auto': the AI hears any language (Hindi on an English screen too); else Chrome hears one language
+  const [sttLang, setSttLangState] = useState(store.get('hb_stt2', 'auto'));
   // which voice speaks: the natural (AI) woman's or man's voice, or the phone's own
   const [voicePick, setVoicePickState] = useState(store.get('hb_voice', 'ai-female'));
   const setVoicePick = (v) => { setVoicePickState(v); store.set('hb_voice', v); };
@@ -54,14 +55,17 @@ export default function App() {
   langRef.current = lang;
   const today = todayISO();
 
-  const setLang = (l) => { setLangState(l); store.set('hb_lang', l); setSttLangState(l === 'en' ? 'en-IN' : 'hi-IN'); store.set('hb_stt', l === 'en' ? 'en-IN' : 'hi-IN'); }; // English screens hear English
+  const setLang = (l) => { setLangState(l); store.set('hb_lang', l); if (sttLang !== 'auto') { setSttLangState(l === 'en' ? 'en-IN' : 'hi-IN'); store.set('hb_stt2', l === 'en' ? 'en-IN' : 'hi-IN'); } }; // English screens hear English (auto hears every language)
   // a worker's own link opens in his language (an English-speaking worker gets English screens)
   const ttsOn = Boolean(db?.tts?.enabled);
   useEffect(() => { setVoicePrefs({ ai: ttsOn && voicePick !== 'device', gender: voicePick === 'ai-male' ? 'male' : 'female' }); }, [ttsOn, voicePick]);
   const linkWorker = mode === 'link' ? db?.workers?.[0] : null;
   useEffect(() => { if (linkWorker) setLangState(linkWorker.language === 'en' ? 'en' : 'hi'); }, [linkWorker?.id, linkWorker?.language]); // eslint-disable-line react-hooks/exhaustive-deps
   const setAutoListen = (v) => { setAutoListenState(v); store.set('hb_autolisten', v); };
-  const setSttLang = (v) => { setSttLangState(v); store.set('hb_stt', v); };
+  const setSttLang = (v) => { setSttLangState(v); store.set('hb_stt2', v); };
+  // the start screen has no khata yet: remember whether this server's AI can hear
+  const [hearKnown] = useState(store.get('hb_hear', false));
+  useEffect(() => { if (db?.ai) store.set('hb_hear', Boolean(db.ai.hear)); }, [db?.ai?.hear]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A thekedar opens their own khata; a worker too, or the demo while it has no workers.
   const load = useCallback(async () => {
@@ -148,17 +152,20 @@ export default function App() {
   const say = useCallback((text, l) => speak(text, l || (lang === 'en' ? 'en-IN' : 'hi-IN')), [lang]);
 
   const listen = useCallback((handler, opts = {}) => {
+    const auto = sttLang === 'auto';
     voice.start({
-      lang: opts.lang || sttLang,
+      engine: auto && (db ? db.ai?.hear : hearKnown) ? 'ai' : 'chrome',
+      screen: lang,
+      lang: opts.lang || (auto ? (lang === 'en' ? 'en-IN' : 'hi-IN') : sttLang),
       continuous: opts.continuous ?? true,
       onFinal: handler,
       onError: (code) => {
-        const m = { 'not-allowed': t.micBlocked, 'service-not-allowed': t.micBlocked, unsupported: t.noSpeechApi, network: t.sttNetwork, noisy: t.noisy, 'no-speech': t.noSpeech, 'audio-capture': t.micInUse, busy: t.micBusy, 'language-not-supported': t.noSpeechApi }[code] || t.noSpeech;
+        const m = { 'not-allowed': t.micBlocked, 'service-not-allowed': t.micBlocked, unsupported: t.noSpeechApi, network: t.sttNetwork, noisy: t.noisy, 'no-speech': t.noSpeech, 'audio-capture': t.micInUse, busy: t.micBusy, again: t.earsAgain, 'language-not-supported': t.noSpeechApi }[code] || t.noSpeech;
         toast(m);
-        if (['noisy', 'no-speech', 'network', 'not-allowed', 'audio-capture'].includes(code)) speak(m, lang === 'en' ? 'en-IN' : 'hi-IN'); // spoken, for those who cannot read
+        if (['noisy', 'no-speech', 'network', 'not-allowed', 'audio-capture', 'busy', 'again'].includes(code)) speak(m, lang === 'en' ? 'en-IN' : 'hi-IN'); // spoken, for those who cannot read
       },
     });
-  }, [voice, sttLang, t, toast, lang]);
+  }, [voice, sttLang, t, toast, lang, db, hearKnown]);
 
   // a new screen stops the old screen's listening and speech, so its question never answers here
   const goTab = (name, p = null) => { if (name !== tab) { voice.cancel(); stopSpeaking(); window.scrollTo(0, 0); } setPending(p ? (typeof p === 'string' ? { text: p } : p) : null); setTab(name); };

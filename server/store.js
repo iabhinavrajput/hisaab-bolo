@@ -13,9 +13,9 @@ export const id = (p = '') => p + crypto.randomBytes(5).toString('hex');
 
 const SEED_WORKERS = [
   { name: 'Ramesh Yadav', nameHi: 'रमेश यादव', rate: 550, language: 'hi', phone: '9876500011' },
-  { name: 'Ramesh Kumar', nameHi: 'रमेश कुमार', rate: 500, language: 'bho', phone: '9876500012' },
+  { name: 'Ramesh Kumar', nameHi: 'रमेश कुमार', rate: 500, language: 'hi', phone: '9876500012' },
   { name: 'Suresh Pal', nameHi: 'सुरेश पाल', rate: 550, language: 'hi', phone: '9876500013' },
-  { name: 'Pappu', nameHi: 'पप्पू', rate: 450, language: 'bho', phone: '9876500014' },
+  { name: 'Pappu', nameHi: 'पप्पू', rate: 450, language: 'hi', phone: '9876500014' },
   { name: 'Shyam Lal', nameHi: 'श्याम लाल', rate: 700, language: 'hi', phone: '9876500015' },
   { name: 'Kamla Devi', nameHi: 'कमला देवी', rate: 450, language: 'hi', phone: '9876500016' },
   { name: 'Salim', nameHi: 'सलीम', rate: 550, language: 'hi', phone: '9876500017' },

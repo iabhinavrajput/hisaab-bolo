@@ -73,7 +73,7 @@ export default function WorkerPhone({ ctx }) {
       <h2>{isWorker ? t.start.workerSub : t.phoneTitle}</h2>
       {db.workers.length > 1 && <label className="inline">{t.pickWorker}
         <select value={wid} onChange={(e) => setWid(e.target.value)}>
-          {db.workers.map((x) => <option key={x.id} value={x.id}>{lang === 'en' ? x.name : x.nameHi || x.name} · {t.langs[x.language]}</option>)}
+          {db.workers.map((x) => <option key={x.id} value={x.id}>{lang === 'en' ? x.name : x.nameHi || x.name} · {t.langs[x.language === 'en' ? 'en' : 'hi']}</option>)}
         </select>
       </label>}
       <div className="phone">

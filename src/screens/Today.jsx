@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import MicButton from '../components/MicButton.jsx';
 import Icon, { StatusIcon } from '../components/Icon.jsx';
 import { understand } from '../lib/understand.js';
-import { think, toDraft, draftForAI, saidNumbers } from '../lib/brain.js';
+import { think, toDraft, draftForAI, saidNumbers, heardPhone, phoneTried, pickedOption, unsaidMoney, niceName } from '../lib/brain.js';
 import { stopSpeaking, whenQuiet } from '../lib/voice.js';
 import { KW, readNumber, detectIntent, namedWorker, findDate, tokenize, parseAddWorker, parseDaily, applyCorrection, resolvePlaceholder, dropPlaceholder, isYes, isNo, parseAmount, nameLike } from '../lib/parser.js';
 import { questionsFor, readbackText, rowsToSave, restOf, prettyDay } from '../lib/readback.js';
@@ -103,12 +103,15 @@ export default function Today({ ctx }) {
   const validId = (id) => dbRef.current.workers.some((w) => w.id === id && !w.inactive);
   // an amount the model gives must have been said (never one it made up)
   const saidAmount = (a, text) => { const n = Math.round(Number(a?.amount ?? a?.rate) || 0); return n > 0 && saidNumbers(text).has(n) ? n : 0; };
+  const digitsSpoken = (p) => p.split('').join(' ');
   const addLine = (x) => (lang === 'en'
-    ? `${x.name || '?'}, ${x.rate ? formatINR(x.rate) + ' a day' : 'rate not said'}. Correct?`
-    : `${x.nameHi || x.name || '?'}, ${x.rate ? x.rate + ' रुपए रोज़' : 'मज़दूरी नहीं बताई'}। सही है?`);
+    ? `${x.name || '?'}, ${x.rate ? formatINR(x.rate) + ' a day' : 'rate not said'}${x.phone ? `, phone ${digitsSpoken(x.phone)}` : ''}${x.language && x.language !== 'hi' ? `, speaks ${t.langs[x.language] || x.language}` : ''}. Correct?`
+    : `${x.nameHi || x.name || '?'}, ${x.rate ? x.rate + ' रुपए रोज़' : 'मज़दूरी नहीं बताई'}${x.phone ? `, फ़ोन ${digitsSpoken(x.phone)}` : ''}${x.language && x.language !== 'hi' ? `, भाषा ${t.langs[x.language] || x.language}` : ''}। सही है?`);
+  const okLang = (l) => (['hi', 'en'].includes(l) ? l : '');
 
   // ---- any question, and many tasks in one sentence -------------------------------
   const QUESTION = ['ask', 'ask_worker', 'ask_who'];
+  const DEEP_Q = /\b(last|kab|when|which|date|tarikh|tareekh|month|mahin|pichh?l|previous|since|compare|kitni baar|how often)\b|(कब|आखिरी|आख़िरी|पिछल|महीन|तारीख|कौन से दिन|किस दिन)/i;
   const okDate = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(d || '') && d <= today ? d : today);
   // "सबसे ज़्यादा किसका बाकी है?": the app adds it all up, the AI reads the numbers and answers in words
   async function answerQuestion(question) {
@@ -120,6 +123,7 @@ export default function Today({ ctx }) {
   function answerOnly(s, text) {
     if (s.action === 'ask') return answerQuestion(String(s.question || text).slice(0, 300));
     if (s.action === 'ask_who') return whoCame(okDate(s.date), Boolean(s.absent));
+    if (s.action === 'ask_worker' && DEEP_Q.test(text)) return answerQuestion(String(text).slice(0, 300)); // "Kamla last kab aayi?": needs the full answer, not the weekly summary
     const cands = (s.candidates || []).filter(validId);
     if (!validId(s.workerId) && cands.length > 1) return tellIt(`${t.whichOne(nm(byId(cands[0])).split(' ')[0])} ${t.fullName}`);
     return validId(s.workerId) ? aboutWorker(byId(s.workerId)) : tellIt(t.notUnderstood);
@@ -171,7 +175,7 @@ export default function Today({ ctx }) {
     if (A === 'entry') return startEntry(a, text);
     if (A === 'add_worker') {
       const r0 = saidAmount({ rate: a.rate }, text);
-      const d = { name: String(a.name || '').slice(0, 40), nameHi: String(a.nameHi || '').slice(0, 40), rate: validRate(r0) ? r0 : null, phone: /^[6-9]\d{9}$/.test(String(a.phone || '')) ? String(a.phone) : '', language: ['hi', 'bho', 'en'].includes(a.language) ? a.language : 'hi', transcript: text };
+      const d = { name: niceName(String(a.name || '').slice(0, 40)), nameHi: String(a.nameHi || '').slice(0, 40), rate: validRate(r0) ? r0 : null, phone: heardPhone(a.phone, text), language: okLang(a.language) || 'hi', transcript: text };
       if (!d.name && !d.nameHi) return tellIt(t.notUnderstood);
       if (!d.name) d.name = d.nameHi;
       setAddDraft(d);
@@ -203,6 +207,11 @@ export default function Today({ ctx }) {
     return askAndListen(promptFor(p));
   }
 
+  // nothing in the draft changed that matters (who, which day, status, money)
+  const sameDraft = (x, y) => {
+    const pick = (d) => JSON.stringify([d.date, [...d.order].sort().map((k) => { const it = d.items[k] || {}; return [it.workerId || k, it.status || null, it.advance || 0, it.payment || 0, it.deduction || 0, it.otHours || 0, it.extra || 0]; })]);
+    return pick(x) === pick(y);
+  };
   async function reviewReplyAI(a, text, q) {
     const A = a.action;
     const p = parseRef.current;
@@ -210,9 +219,22 @@ export default function Today({ ctx }) {
     if (A === 'cancel') { setParse(null); return say(t.cancelled); }
     if (A === 'ask_who') { await whoCame(/^\d{4}-\d{2}-\d{2}$/.test(a.date || '') ? a.date : p.date, Boolean(a.absent)); return askAndListen(promptFor(p)); }
     if (A === 'ask_worker' && validId(a.workerId)) { await aboutWorker(byId(a.workerId)); return askAndListen(promptFor(p)); }
+    // "Yadav wala" to "which Ramesh?" must be a pick, even if the model sent it back as a whole corrected entry
+    if (q?.type === 'ambiguous' && ['fix', 'entry'].includes(A)) {
+      const chosen = pickedOption(q.options.map((o) => byId(o.id) || { id: o.id, name: o.label }), text);
+      if (chosen) return reviewReplyAI({ action: 'pick', workerIds: [chosen] }, text, q);
+    }
+    // "how much advance to Suresh?" answered "three hundred", sent back as a whole entry: it is the amount
+    if (q?.type === 'amount' && ['fix', 'entry'].includes(A) && parseAmount(text) >= 10 && !/\b(nahi|nahin|no|not)\b|नहीं/i.test(text)) return reviewReplyAI({ action: 'amount', amount: parseAmount(text) }, text, q);
+    // "add Gopal?" answered with his wage ("paanch sau"): that is a yes, with the rate
+    if (q?.type === 'unknown' && ['amount', 'rate'].includes(A) && validRate(saidAmount(a, text))) return confirmUnknown(q, text, saidAmount(a, text));
     if (A === 'fix' || (A === 'entry' && !q)) {
       next = toDraft(a, dbRef.current.workers, today, text, p);
       if (next.future) return askAndListen(t.futureEntry);
+      // "teen sau" with no name: never put money on someone who was not named
+      if (A === 'fix' && p && unsaidMoney(p, next, text, dbRef.current.workers, q?.key).length && sameDraft(p, next)) {
+        return askAndListen(lang === 'en' ? 'Whose money? Please say it with the name.' : 'किसका पैसा? नाम के साथ बोलिए।');
+      }
     } else if (q?.type === 'ambiguous') {
       const ids = (a.workerIds || (a.workerId ? [a.workerId] : [])).filter((id) => q.options.some((o) => o.id === id));
       if ((A === 'pick' || A === 'existing') && ids.length) {
@@ -251,21 +273,32 @@ export default function Today({ ctx }) {
     let A = a.action;
     // "yes" to "Mohan, ₹600 a day. Correct?" sometimes comes back as the same worker again: that is a yes
     const sameName = !a.name || String(a.name).toLowerCase() === String(d.name || '').toLowerCase();
-    if (sameName && (A === 'new_worker' || (A === 'add_worker' && !saidAmount(a, text)))) A = 'yes';
+    if (sameName && (A === 'new_worker' || (A === 'add_worker' && !saidAmount(a, text) && !heardPhone(a.phone, text)))) A = 'yes';
     if (A === 'cancel' || A === 'no') { setAddDraft(null); return say(t.cancelled); }
     const rate = saidAmount(a, text);
-    const phone = /^[6-9]\d{9}$/.test(String(a.phone || '')) ? String(a.phone) : '';
+    const phone = heardPhone(a.phone, text);
+    // a number was said for the phone, but it is not a 10-digit mobile number
+    if (!phone && phoneTried(text)) return askAndListen(`${t.phoneBad} ${addLine(d)}`);
     if (A === 'add_worker' && a.name && d.name && String(a.name).toLowerCase() !== d.name.toLowerCase()) {
-      const n = { name: String(a.name).slice(0, 40), nameHi: String(a.nameHi || '').slice(0, 40), rate: validRate(rate) ? rate : null, phone, language: ['hi', 'bho', 'en'].includes(a.language) ? a.language : 'hi', transcript: text };
+      const n = { name: niceName(String(a.name).slice(0, 40)), nameHi: String(a.nameHi || '').slice(0, 40), rate: validRate(rate) ? rate : null, phone, language: okLang(a.language) || 'hi', transcript: text };
       setAddDraft(n);
       const left = t.notAddedYet(lang === 'en' ? d.name : d.nameHi || d.name) + ' ';
       return askAndListen(left + (n.rate ? addLine(n) : t.newRate(lang === 'en' ? n.name : n.nameHi || n.name)));
     }
     if (rate && !validRate(rate)) return askAndListen(t.rateRange);
-    if (['worker_edit', 'amount', 'add_worker'].includes(A) || (A === 'yes' && (rate || phone))) {
-      const n = { ...d, ...(rate ? { rate } : {}), ...(phone ? { phone } : {}), ...(A === 'worker_edit' && a.name ? { name: String(a.name).slice(0, 40) } : {}), ...(A === 'worker_edit' && a.nameHi ? { nameHi: String(a.nameHi).slice(0, 40) } : {}) };
+    // "नाम राजेश है", "मज़दूरी 600", "नंबर 98765 43210", "he speaks English": that field changes
+    const edit = A === 'worker_edit' ? a : {};
+    const newName = edit.name ? niceName(String(edit.name).slice(0, 40)) : '';
+    const changes = {
+      ...(rate ? { rate } : {}),
+      ...(phone ? { phone } : {}),
+      ...(newName ? { name: newName, nameHi: String(edit.nameHi || '').slice(0, 40) } : edit.nameHi ? { nameHi: String(edit.nameHi).slice(0, 40) } : {}),
+      ...(okLang(edit.language) ? { language: edit.language } : {}),
+    };
+    if (Object.keys(changes).length || ['worker_edit', 'amount', 'add_worker'].includes(A)) {
+      const n = { ...d, ...changes };
       setAddDraft(n);
-      if (A === 'yes' && n.rate) return doAddWorker(n);
+      if (A === 'yes' && n.rate) return doAddWorker(n); // "haan, 600 roz": add him
       return askAndListen(n.rate ? addLine(n) : t.newRate(lang === 'en' ? n.name : n.nameHi || n.name));
     }
     if (A === 'yes') return d.rate ? doAddWorker(d) : askAndListen(t.newRate(lang === 'en' ? d.name : d.nameHi || d.name));
@@ -552,9 +585,11 @@ export default function Today({ ctx }) {
     const workers = dbRef.current.workers.filter((w) => !w.inactive); // the list as it is now (a worker may have just been added)
     const d = addRef.current;
     const toks = tokenize(text);
-    const line = (x) => (lang === 'en'
-      ? `${x.name || '?'}, ${x.rate ? formatINR(x.rate) + ' a day' : 'rate not said'}. Correct?`
-      : `${x.nameHi || x.name || '?'}, ${x.rate ? x.rate + ' रुपए रोज़' : 'मज़दूरी नहीं बताई'}। सही है?`);
+    const line = addLine;
+    if (phoneTried(text)) return askAndListen(`${t.phoneBad} ${line(d)}`);
+    // "वो अंग्रेज़ी बोलता है" / "he speaks Hindi": the language of his messages
+    const langWord = toks.find((x) => ['english', 'angrezi', 'angreji', 'inglish', 'hindi'].includes(x.k));
+    if (langWord && !parseAmount(text)) { const n = { ...d, language: langWord.k === 'hindi' ? 'hi' : 'en' }; setAddDraft(n); return askAndListen(line(n)); }
     // "600 कर दो", "हाँ पर रेट 600 है": the wage changes
     const rate = parseAmount(text);
     // "नहीं, नाम राजेश है" / "name is Rajesh": the name changes
@@ -725,6 +760,7 @@ export default function Today({ ctx }) {
       {addDraft && (
         <section className="review">
           <h2>{t.addWorker}</h2>
+          <p className="muted-text">{t.addVoiceHint}</p>
           <div className="card add-card">
             <label>{t.name}<input value={addDraft.name} onChange={(e) => setAddDraft({ ...addDraft, name: e.target.value })} /></label>
             <label>{t.nameHi}<input value={addDraft.nameHi} onChange={(e) => setAddDraft({ ...addDraft, nameHi: e.target.value })} /></label>

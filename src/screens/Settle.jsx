@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import MicButton from '../components/MicButton.jsx';
 import { weekSummary, balance, formatINR, weekStart, weekEnd, attendanceOn } from '../lib/ledger.js';
 import { crewDays } from '../lib/insights.js';
-import { MoneyBar, PaidMeter, CrewDaysChart, Listen, shortDate, Stat, Avatar, Hero } from '../components/Charts.jsx';
+import { PaidMeter, Listen, shortDate, Avatar, Hero } from '../components/Charts.jsx';
 import Icon, { StatusIcon } from '../components/Icon.jsx';
 import { detectIntent, tokenize, parseDaily, namedWorker, isYes, isNo, KW } from '../lib/parser.js';
 import { soundsLike } from '../lib/translit.js';
@@ -188,32 +188,36 @@ export default function Settle({ ctx }) {
   const sayWeek = () => say(v.weekSay(formatINR(sumOf('earned')), formatINR(sumOf('advance')), formatINR(totalDue), dueRows.length));
 
   return (
-    <div className="screen report">
-      <div className="row between">
-        <h2>{t.settleTitle}</h2>
-        <button type="button" className="btn primary small" onClick={sayWeek}><Icon name="speak" /> {v.listen}</button>
+    <div className="screen report clean">
+      <div className="page-head">
+        <div>
+          <h2>{t.settleTitle}</h2>
+          <p className="muted-text"><Icon name="calendar" /> {shortDate(from, lang)} – {shortDate(to, lang)}</p>
+        </div>
+        <button type="button" className="icon-btn speak-btn" onClick={sayWeek} aria-label={v.listen} title={v.listen}><Icon name="speak" /></button>
       </div>
-      <p className="muted-text"><Icon name="calendar" /> {shortDate(from, lang)} – {shortDate(to, lang)}</p>
 
       {totalDue > 0 ? (
         <Hero tone="due" icon="wait" label={`${v.toPay} · ${v.weekWord}`} value={formatINR(totalDue)} sub={v.peopleToPay(dueRows.length)}>
           <PaidMeter clear={clearN} total={rows.length} t={t} />
+          <dl className="facts">
+            <div><dt>{v.wageBill}</dt><dd>{formatINR(sumOf('earned'))}</dd></div>
+            <div><dt>{v.advance}</dt><dd>{formatINR(sumOf('advance'))}</dd></div>
+          </dl>
+          <button type="button" className="btn primary hero-pay" onClick={() => payAll('all')}><Icon name="check" /> {t.payAll} ({formatINR(totalDue)})</button>
         </Hero>
       ) : (
-        <Hero tone="clear" icon="check" label={v.allPaid} sub={`${v.clearOf(clearN, rows.length)} · ${v.nothingDue}`} />
+        <Hero tone="clear" icon="check" label={v.allPaid} sub={`${v.clearOf(clearN, rows.length)} · ${v.nothingDue}`}>
+          <dl className="facts">
+            <div><dt>{v.wageBill}</dt><dd>{formatINR(sumOf('earned'))}</dd></div>
+            <div><dt>{v.advance}</dt><dd>{formatINR(sumOf('advance'))}</dd></div>
+          </dl>
+        </Hero>
       )}
-      <div className="kpis">
-        <Stat icon="wage" tone="earned" label={v.wageBill} value={formatINR(sumOf('earned'))} note={v.weekWord} />
-        <Stat icon="coins" tone="advance" label={v.advance} value={formatINR(sumOf('advance'))} note={v.weekWord} />
-      </div>
 
-      <div className="card viz-card">
-        <h4>{v.weekCrew}</h4>
-        <CrewDaysChart days={weekDays} total={rows.length} lang={lang} t={t} say={say} />
+      <div className="card voice-row">
+        <MicButton voice={voice} t={t} size="small" label={t.settleMic} onStart={() => listen(onSpeech, { continuous: false })} onText={onSpeech} />
       </div>
-
-      <p className="hint">{t.settleMic}</p>
-      <MicButton voice={voice} t={t} size="small" label={t.settleTitle} onStart={() => listen(onSpeech, { continuous: false })} onText={onSpeech} />
 
       <div className="seg" role="tablist">
         <button type="button" role="tab" aria-selected={view === 'chart'} className={view === 'chart' ? 'on' : ''} onClick={() => setView('chart')}><Icon name="report" /> {v.pictures}</button>
@@ -224,28 +228,29 @@ export default function Settle({ ctx }) {
         <ul className="settle-cards">
           {rows.map(({ w, s }) => {
             const m = { payment: s.payment, advance: s.advance, deduction: s.deduction, due: Math.max(0, s.balance), owes: Math.max(0, -s.balance), earned: s.earned + (s.credit || 0) };
+            const tone = s.balance > 0 ? 'due' : s.balance < 0 ? 'owes' : 'clear';
             return (
-              <li key={w.id} className={`scard ${s.balance > 0 ? 'due' : s.balance < 0 ? 'owes' : 'clear'}`}>
+              <li key={w.id} className={`scard ${tone}`}>
                 <div className="scard-top">
-                  <Avatar name={nm(w)} tone={s.balance > 0 ? 'due' : s.balance < 0 ? 'owes' : 'clear'} />
-                  <b>{nm(w)}</b>
-                  <span className="scard-amt">{s.balance > 0 ? <><Icon name="wait" /> {formatINR(s.balance)}</> : s.balance < 0 ? <><Icon name="warn" /> {formatINR(-s.balance)}</> : <><Icon name="check" /> {v.clear}</>}</span>
+                  <Avatar name={nm(w)} tone={tone} />
+                  <span className="scard-name"><b>{nm(w)}</b><small>{s.days} {v.daysWord}</small></span>
+                  <span className="scard-amt">{s.balance > 0 ? formatINR(s.balance) : s.balance < 0 ? <><Icon name="warn" /> {formatINR(-s.balance)}</> : <><Icon name="check" /> {v.clear}</>}</span>
                 </div>
                 <div className="wdots" aria-label={`${s.days} ${v.daysWord}`}>
                   {dates.map((d) => { const a = attendanceOn(db, w.id, d); return <span key={d} className={`wdot ${a?.status || 'none'} ${d > today ? 'future' : ''}`}><i>{a ? <StatusIcon status={a.status} /> : ''}</i><small>{v.dow[(new Date(d + 'T12:00:00').getDay() + 6) % 7]}</small></span>; })}
-                  <em>{s.days} {v.daysWord}</em>
                 </div>
-                <MoneyBar m={m} t={t} compact />
                 <div className="scard-foot">
                   <div className="scard-keys">
-                    <span><Icon name="wage" /> {formatINR(m.earned)}</span>
-                    {s.advance > 0 && <span className="advance"><Icon name="coins" /> {formatINR(s.advance)}</span>}
-                    {s.payment > 0 && <span className="paid"><Icon name="cash" /> {formatINR(s.payment)}</span>}
-                    {s.deduction > 0 && <span><Icon name="cut" /> {formatINR(s.deduction)}</span>}
+                    <span>{t.earned} <b>{formatINR(m.earned)}</b></span>
+                    {s.advance > 0 && <span>{t.advances} <b>{formatINR(s.advance)}</b></span>}
+                    {s.payment > 0 && <span>{v.paid} <b>{formatINR(s.payment)}</b></span>}
+                    {s.deduction > 0 && <span>{t.deduction} <b>{formatINR(s.deduction)}</b></span>}
                   </div>
-                  <Listen label={v.listen} onClick={() => say(v.workerSay(nm(w), { days: s.days, earned: m.earned, payment: s.payment, advance: s.advance, due: m.due, owes: m.owes }, formatINR))} />
+                  <div className="scard-acts">
+                    <Listen label={v.listen} onClick={() => say(v.workerSay(nm(w), { days: s.days, earned: m.earned, payment: s.payment, advance: s.advance, due: m.due, owes: m.owes }, formatINR))} />
+                    {s.balance > 0 && <button type="button" className="btn small pay-one" onClick={() => payAll([w.id])}>{t.markPaid}</button>}
+                  </div>
                 </div>
-                {s.balance > 0 && <button className="btn primary scard-pay" onClick={() => payAll([w.id])}><Icon name="check" /> {t.markPaid} {formatINR(s.balance)}</button>}
               </li>
             );
           })}
@@ -272,7 +277,6 @@ export default function Settle({ ctx }) {
           <tfoot><tr><td colSpan={2}>{t.totalDue}</td><td className="wide" /><td className="wide" /><td><b>{formatINR(totalDue)}</b></td><td /></tr></tfoot>
         </table>
       </div>}
-      <div className={`row center ${totalDue > 0 ? 'sticky-pay' : ''}`}><button className="btn primary big" disabled={totalDue <= 0} onClick={() => payAll('all')}>{t.payAll} ({formatINR(totalDue)})</button></div>
     </div>
   );
 }
