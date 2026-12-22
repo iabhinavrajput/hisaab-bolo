@@ -1,0 +1,51 @@
+# Secure delivery pipeline
+
+Every change is tested, scanned and, once merged, released as a signed image.
+Workflow: [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
+
+```mermaid
+flowchart LR
+  PR[Pull request or push to main] --> T[Tests<br/>files and Postgres]
+  PR --> S[SonarQube<br/>quality gate]
+  PR --> I[Build, start, Trivy scan<br/>amd64 and arm64]
+  T & S & I --> G{Push to main,<br/>all passed?}
+  G -- no --> X[Stop]
+  G -- yes --> P[Push to GHCR<br/>sign, attach SBOM, verify]
+```
+
+## Decisions
+
+| Decision | Why |
+|---|---|
+| npm is removed from the final image | The app only needs `node`. npm's own packages carried the image's one critical vulnerability and most of the high ones. |
+| The scanned file is the file that is published | Building again after the scan could release something that was never scanned. |
+| Actions and Trivy are locked to a commit or digest | A tag can be moved to other code. This happened to Trivy's action in March 2026 ([advisory](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23)). |
+| Signing uses the workflow's identity (keyless) | There is no private key to store or leak. |
+| Only fixable critical issues block | A gate that nobody can pass gets switched off. High issues are still listed in every run. |
+| Pull requests get read-only access | Only the publish job, on `main`, can write packages or sign. |
+
+## Results
+
+| Measure | Before | After |
+|---|---|---|
+| Critical vulnerabilities in the image | 1 | 0 |
+| High vulnerabilities in the image | 39 | 3 |
+
+Measured on 23 Dec 2026 with Trivy 0.69.3 on the arm64 image. New vulnerabilities are published daily, so later scans will differ.
+
+## Check a published image
+
+```bash
+cosign verify ghcr.io/iabhinavrajput/hisaab-bolo@sha256:<digest> \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/iabhinavrajput/hisaab-bolo/.github/workflows/ci.yml@refs/heads/main
+```
+
+## SonarQube setup (once)
+
+1. Sign in to sonarcloud.io with GitHub and import this repository.
+2. Turn off Automatic Analysis for the project; the workflow does the analysis.
+3. Check that both keys in `sonar-project.properties` match the project.
+4. Create a token and save it as the repository secret `SONAR_TOKEN`.
+
+Until the secret exists, the scan is skipped with a warning.

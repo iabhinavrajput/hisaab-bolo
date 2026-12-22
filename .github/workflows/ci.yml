@@ -1,0 +1,178 @@
+# Every pull request, and every push to main:
+#   test    - the test suite, once on file storage and once on Postgres
+#   sonar   - SonarQube Cloud code scan with test coverage (needs the SONAR_TOKEN secret)
+#   image   - builds the Docker image for Intel and ARM, starts it, scans it with Trivy
+# Only after a push to main, and only if all of the above passed:
+#   publish - pushes the images that were scanned to GHCR, signs them and attaches an SBOM
+# Nothing is deployed from here.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to the same pull request stops the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: hisaab-bolo:${{ github.sha }}
+  # 0.69.3, locked by digest: a tag can be moved to other code, a digest cannot.
+  # (Trivy's tags were hijacked in March 2026: GHSA-69fq-xp46-6x23.)
+  TRIVY: ghcr.io/aquasecurity/trivy@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c
+
+jobs:
+  test:
+    name: test (${{ matrix.storage }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - storage: files
+            database_url: ""
+          - storage: postgres
+            database_url: postgres://test:test@127.0.0.1:5432/test
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test # throwaway database, gone when the job ends
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U test -d test" --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22 # same as the Dockerfile
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+        env:
+          DATABASE_URL: ${{ matrix.database_url }}
+
+  sonar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # SonarQube needs the history to tell new code from old
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run test:coverage
+      # Waits for the quality gate, so a failed gate fails this job.
+      - if: env.SONAR_TOKEN != ''
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        with:
+          args: -Dsonar.qualitygate.wait=true
+      - if: env.SONAR_TOKEN == ''
+        run: echo "::warning::SonarQube scan skipped. The SONAR_TOKEN secret is not set."
+
+  image:
+    name: image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          pull: true
+          tags: ${{ env.IMAGE }}
+          provenance: false # publish adds a signed SBOM instead
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.arch }},mode=max
+
+      - name: Start it and check its health
+        run: |
+          docker run -d --name app -p 3000:3000 "$IMAGE"
+          curl -fsS --retry 15 --retry-delay 1 --retry-all-errors http://127.0.0.1:3000/api/health || { docker logs app; exit 1; }
+          test "$(docker exec app id -u)" != 0 || { echo "The app must not run as root"; exit 1; }
+
+      # The full HIGH and CRITICAL list, for reading. Does not fail the run.
+      - name: Vulnerability report
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/trivy "$TRIVY" \
+            image --scanners vuln --severity HIGH,CRITICAL --no-progress "$IMAGE"
+
+      # The gate. --ignore-unfixed: do not block on something nobody can fix yet.
+      - name: Block fixable CRITICAL vulnerabilities
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/trivy "$TRIVY" \
+            image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 --no-progress --skip-db-update "$IMAGE"
+
+      # publish pushes these exact files, so what was scanned is what is released.
+      - name: Save the scanned image and its SBOM
+        if: github.event_name == 'push'
+        run: |
+          mkdir out
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/trivy "$TRIVY" \
+            image --format cyclonedx --quiet "$IMAGE" > out/sbom.json
+          docker save -o out/image.tar "$IMAGE"
+          gzip out/image.tar
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: out
+          retention-days: 1
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, sonar, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write # push to GHCR
+      id-token: write # sign with this workflow's identity, so there is no key to store
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: images
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push, sign and attach the SBOM
+        run: scripts/publish-image.sh "$IMAGE" "ghcr.io/${GITHUB_REPOSITORY,,}" "sha-${GITHUB_SHA::12}" images
+      - name: Verify the signature, as a deployment would
+        run: |
+          cosign verify "$(cat images/digest)" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ci.yml@refs/heads/main" > /dev/null
+          echo "Published and verified: \`$(cat images/digest)\`" >> "$GITHUB_STEP_SUMMARY"

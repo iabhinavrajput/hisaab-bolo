@@ -9,6 +9,7 @@
     "build": "vite build",
     "start": "node server/index.js",
     "test": "node --test tests/parser.test.js tests/api.test.js tests/brain.test.js",
+    "test:coverage": "node --test --experimental-test-coverage --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage.lcov tests/parser.test.js tests/api.test.js tests/brain.test.js",
     "keep-alive": "node scripts/keep-alive.mjs"
   },
   "dependencies": {
