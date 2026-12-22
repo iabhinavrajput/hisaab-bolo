@@ -23,6 +23,7 @@ flowchart LR
 | Signing uses the workflow's identity (keyless) | There is no private key to store or leak. |
 | Only fixable critical issues block | A gate that nobody can pass gets switched off. High issues are still listed in every run. |
 | Packages are installed with `--ignore-scripts` | A hijacked npm package usually attacks through its install script. This app needs none of them. |
+| `main` is protected | All five checks must pass before a merge, for the owner too. |
 | Pull requests get read-only access | Only the publish job, on `main`, can write packages or sign. |
 
 ## Results
@@ -31,10 +32,11 @@ flowchart LR
 |---|---|---|
 | Critical vulnerabilities in the image | 1 | 0 |
 | High vulnerabilities in the image | 39 | 3 |
-| Pull request checks, empty cache and then a full cache | 104 s | 50 s |
 | Image build (amd64), empty cache and then a full cache | 42 s | 9 s |
 
-Measured on 23 Dec 2026: vulnerabilities with Trivy 0.69.3 on the arm64 image, times from one run each. New vulnerabilities are published daily, so later scans will differ.
+A pull request now takes about 3 minutes (2m 50s). SonarQube is the slowest check; the others run beside it. A release from `main` takes a little over 4 minutes (4m 04s and 4m 18s).
+
+Measured on 23 Dec 2026: vulnerabilities with Trivy 0.69.3 on the arm64 image, image build times from one run each. New vulnerabilities are published daily, so later scans will differ.
 
 ## SonarQube vulnerabilities
 
