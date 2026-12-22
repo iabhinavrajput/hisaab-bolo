@@ -84,7 +84,8 @@ What is ours, on top of the APIs:
 ```
 server/index.js      Express API + serves the built UI on port 3000
 server/store.js      khata storage: Postgres (JSONB, one row per khata) or JSON files + demo seed data
-server/pg.js         Postgres connection and tables (used when DATABASE_URL is set; docker compose sets it)
+server/pg.js         Postgres connection, tables, locks and messages between copies (used when DATABASE_URL is set; docker compose sets it)
+server/live.js       realtime updates to open screens (Server-Sent Events)
 server/auth.js       thekedar accounts (phone + PIN, hashed), sessions, private worker links
 server/brain.js      AI brain: prompts per screen (today, settle, dispute, ask, summaries), OpenAI-compatible
 server/tts.js        natural voices (Gemini TTS); the phone's own voice is the backup
@@ -98,7 +99,7 @@ src/lib/readback.js  what the app asks and reads back
 src/lib/brain.js     client side of the AI brain + safety guards on everything it returns
 src/lib/insights.js  totals for the dashboards (who is paid, who is owed, attendance runs)
 src/screens/*.jsx    Today, Summary, Workers, Settle, Messages, Disputes, Worker's phone, Settings
-tests/               parser and API tests (npm test)
+tests/               parser, API and two-copy tests (npm test)
 ```
 
 ## Tests
@@ -107,7 +108,19 @@ tests/               parser and API tests (npm test)
 npm test
 ```
 
-There are 70 tests. They cover Devanagari input, number words, "baaki sab aaye", same-name workers, unknown names, corrections, intents, add-worker, worker questions, save/undo, disputes, settlement, and the safety guards on AI output (made-up names, unsaid amounts, a guessed Ramesh).
+There are 80 tests; nine of them start two copies of the app on one Postgres and need `DATABASE_URL`. They cover Devanagari input, number words, "baaki sab aaye", same-name workers, unknown names, corrections, intents, add-worker, worker questions, save/undo, disputes, settlement, and the safety guards on AI output (made-up names, unsaid amounts, a guessed Ramesh).
+
+## Running more than one copy
+
+With Postgres, several copies of the app can run side by side (Kubernetes replicas).
+
+- **Nothing is lost.** A request that changes a khata takes that khata's lock in Postgres, reads the latest version, saves, and lets go. Two copies never save over each other.
+- **One answer everywhere.** Logins, wrong-PIN counts and worker links are read from Postgres on every request, so a logout on one copy counts on all.
+- **Realtime across copies.** A save is announced with Postgres `NOTIFY`; every copy tells its own open screens.
+- **Clean stop.** On `SIGTERM` the server finishes open requests, closes the open screens (they reconnect to another copy) and exits.
+- **Health checks.** `/api/health` says the process is alive and never touches the database; `/api/health?deep=1` also asks Postgres, and is the one to use for readiness.
+
+Without `DATABASE_URL` the app uses JSON files, and then only one copy may run. Request limits per address (sign-ups, AI, voice) are counted in each copy separately. `LISTEN` needs a direct Postgres connection, not a transaction-mode pooler.
 
 ## Limits of this prototype
 

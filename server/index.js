@@ -2,9 +2,9 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { load, save, reset, id, isKhata, initStore, exists, whenSaved, stale, refresh } from './store.js';
-import { subscribe, changed } from './live.js';
-import { usePg, q } from './pg.js';
+import { load, save, open, reset, id, isKhata, initStore, started, whenSaved } from './store.js';
+import { subscribe, changed, changedAll, closeScreens } from './live.js';
+import { usePg, q, listen, close } from './pg.js';
 import { llmEnabled, llmParse } from './llm.js';
 import { think, brainEnabled } from './brain.js';
 import { hear, hearEnabled, okWav } from './hear.js';
@@ -15,6 +15,7 @@ import { signup, login, logout, session, ownerOf, linkFor, link, initAuth } from
 await initStore();
 await initAuth();
 whenSaved(changed);
+await listen(changed, changedAll); // changes saved by the other copies of the app
 import { dailyMessage, workerReply, balance, todayISO, weekSummary, weekStart, attendanceOn, DISPUTE_KINDS, summary as periodSummary } from '../src/lib/ledger.js';
 import { workerMoney, crewMoney, crewDays } from '../src/lib/insights.js';
 
@@ -36,29 +37,40 @@ app.set('trust proxy', /^\d+$/.test(TRUST) ? Number(TRUST) : TRUST === 'true' ? 
 //   a worker's private link: only that worker, in that khata (x-worker-link)
 //   otherwise x-book: the demo, or a browser's own khata that no account owns yet
 const bearer = (req) => (req.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
-app.use('/api', (req, res, next) => {
-  const acc = session(bearer(req));
-  const wl = link(req.get('x-worker-link'));
-  const b = String(req.get('x-book') || '');
-  if (acc) { req.book = acc.book; req.account = acc; return next(); }
-  if (req.get('x-worker-link')) {
-    if (!wl) return bad(res, 'this link is not valid', 404);
-    const wdb = load(wl.book);
-    if (!wdb.workers.some((w) => w.id === wl.workerId && !w.inactive)) return bad(res, 'this link is not valid', 404);
-    req.book = wl.book;
-    req.onlyWorker = wl.workerId;
-    return next();
-  }
-  if (bearer(req) && !req.path.startsWith('/auth/')) return bad(res, 'please log in again', 401);
-  req.book = isKhata(b) ? b : 'demo';
-  if (req.book !== 'demo' && ownerOf(req.book)) return bad(res, 'please log in', 401);
-  next();
+app.use('/api', async (req, res, next) => {
+  try {
+    const acc = await session(bearer(req));
+    const token = req.get('x-worker-link');
+    const b = String(req.get('x-book') || '');
+    if (acc) { req.book = acc.book; req.account = acc; return next(); }
+    if (token) {
+      const wl = await link(token);
+      if (!wl) return bad(res, 'this link is not valid', 404);
+      req.book = wl.book;
+      req.onlyWorker = wl.workerId;
+      return next();
+    }
+    if (bearer(req) && !req.path.startsWith('/auth/')) return bad(res, 'please log in again', 401);
+    req.book = isKhata(b) ? b : 'demo';
+    if (req.book !== 'demo' && await ownerOf(req.book)) return bad(res, 'please log in', 401);
+    next();
+  } catch (e) { noDatabase(res, e); }
 });
 
-// After a failed Postgres write, read the khata again before using it (no half-saved money)
+// Opens the khata for this request (see store.js). The health check, login, voice and the open
+// realtime stream do not read it. AI requests only read it, so a slow answer locks nobody out.
+const NO_KHATA = /^\/(health|events|hear|tts|auth)(\/|$)/;
+const READ_ONLY = /^\/(ai\/|parse$|workers\/[^/]+\/link$)/;
 app.use('/api', async (req, res, next) => {
-  if (!req.book || !stale.has(req.book)) return next();
-  try { await refresh(req.book); next(); } catch { bad(res, 'database not reachable, try again', 503); }
+  if (NO_KHATA.test(req.path) && !req.onlyWorker) return next();
+  const write = req.method !== 'GET' && req.method !== 'HEAD' && !READ_ONLY.test(req.path) && !NO_KHATA.test(req.path);
+  try {
+    await open(req.book, { write }, res, () => {
+      // a worker who left: his link stops working
+      if (req.onlyWorker && !load(req.book).workers.some((w) => w.id === req.onlyWorker && !w.inactive)) return bad(res, 'this link is not valid', 404);
+      next();
+    });
+  } catch (e) { noDatabase(res, e); }
 });
 
 // A worker's link can only read his own hisaab and talk to the thekedar.
@@ -92,6 +104,10 @@ const state = (db, req) => {
 };
 
 const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
+const noDatabase = (res, e) => {
+  console.error(`Database not reachable: ${e.message}`);
+  if (!res.headersSent) bad(res, 'database not reachable, try again', 503);
+};
 // Text kept safe for Postgres JSONB: no NUL, no lone surrogate, cut by whole characters (an emoji is never halved)
 const clean = (v, n) => Array.from(String(v ?? '').replace(/\u0000/g, '').toWellFormed().replace(/\uFFFD/g, '')).slice(0, n).join('');
 // A real calendar day (no 30 Feb), not after tomorrow (a phone's clock can be a day ahead).
@@ -136,7 +152,7 @@ app.post('/api/auth/signup', async (req, res, next) => {
   res.on('finish', () => { if (res.statusCode === 200) signups.set(ip, [...(signups.get(ip) || []), Date.now()]); });
   next();
 });
-app.post('/api/auth/signup', async (req, res) => authReply(res, await signup({ ...req.body, claimBook: req.body?.claimBook, bookExists: (b) => exists(b) && load(b).workers.length > 0 })));
+app.post('/api/auth/signup', async (req, res) => authReply(res, await signup({ ...req.body, claimBook: req.body?.claimBook, bookStarted: started })));
 app.post('/api/auth/login', async (req, res) => authReply(res, await login(req.body || {})));
 app.post('/api/auth/logout', async (req, res) => { await logout(bearer(req)); res.json({ ok: true }); });
 app.get('/api/auth/me', (req, res) => (req.account ? res.json({ account: req.account }) : bad(res, 'not logged in', 401)));
@@ -587,9 +603,35 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: 'server error' });
 });
 
+// Kubernetes, docker stop and Render all say "stop" with SIGTERM. Finish what was started, let
+// the open screens reconnect elsewhere, then leave. Without this Node drops everything at once,
+// or (as the first process of a container) ignores the signal until it is killed.
+const STOP_MS = 10000;
+function stopOnSignal(server) {
+  let stopping = false;
+  const stop = (signal) => {
+    if (stopping) return;
+    stopping = true;
+    console.log(`${signal}: finishing open requests`);
+    const late = setTimeout(() => { console.error('Some requests did not finish in time'); process.exit(1); }, STOP_MS);
+    // connections kept alive between requests are closed as soon as they are free
+    const idle = setInterval(() => server.closeIdleConnections(), 100);
+    server.close(async () => {
+      clearInterval(idle);
+      await close().catch(() => {});
+      clearTimeout(late);
+      process.exit(0);
+    });
+    closeScreens();
+  };
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     // no khata is created at start: the demo is made only if someone opens it
     console.log(`Hisaab Bolo running on http://localhost:${PORT}  (AI parser: ${llmEnabled() ? 'on' : 'key not set, using built-in parser'})`);
   });
+  stopOnSignal(server);
 }

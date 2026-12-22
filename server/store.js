@@ -1,9 +1,10 @@
-// Tiny JSON-file database. Good enough for a single-thekedar prototype,
-// survives restarts through the Docker volume at /app/data.
+// Where the khatas are kept: Postgres when DATABASE_URL is set, otherwise JSON files
+// (one copy of the app only; they survive restarts through the Docker volume at /app/data).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { usePg, connect, q, serial } from './pg.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { usePg, connect, q, begin, tx, announce } from './pg.js';
 import { addDays, weekStart, todayISO, balance } from '../src/lib/ledger.js';
 
 const DATA_DIR = process.env.DATA_DIR || path.resolve('data');
@@ -69,37 +70,59 @@ export function seed(today = todayISO()) {
 }
 
 // Books: "demo" is the pre-filled khata; "k_<16 hex>" is one browser's own, empty at first.
-const cache = new Map();
-// khatas whose last write failed: memory may be ahead of Postgres
-export const stale = new Set();
-const refreshing = new Map();
-export function refresh(book) {
-  if (!usePg || !stale.has(book)) return Promise.resolve();
-  // everyone waiting on this khata shares one read, and it runs in the write queue,
-  // after every write already queued (so a confirmed save is never replaced by an older copy)
-  if (!refreshing.has(book)) {
-    refreshing.set(book, serial(async () => {
-      if (!stale.has(book)) return;
-      const { rows } = await q('select data from khatas where book = $1', [book]);
-      if (rows[0]) cache.set(book, rows[0].data); else cache.delete(book);
-      stale.delete(book);
-    }).finally(() => refreshing.delete(book)));
-  }
-  return refreshing.get(book);
-}
+const cache = new Map(); // JSON files only
 export const isKhata = (book) => /^k_[0-9a-f]{16}$/.test(book);
 const fileOf = (book) => (isKhata(book) ? path.join(DATA_DIR, 'khata', `${book}.json`) : FILE);
 
 export const emptyBook = (book) => ({ version: 1, book, workers: [], attendance: [], money: [], batches: [], disputes: [], messages: [], settings: { autoMessages: true } });
 
-// With Postgres every khata is read into memory at start (one row each), so reads stay
-// instant; every change is written to Postgres before the API answers.
+// With Postgres each request reads its khata fresh and keeps it here until it is answered.
+// A request that changes the khata first takes that khata's lock, so two copies of the app
+// (or two requests in one copy) never save over each other.
+const request = new AsyncLocalStorage(); // { book, db, tx }
+const LOCK = 'select pg_advisory_xact_lock(hashtextextended($1, 0))';
+const UPSERT = 'insert into khatas (book, data, updated_at) values ($1, $2, now()) on conflict (book) do update set data = excluded.data, updated_at = now()';
+
+// Requests of one khata wait here first, so a busy khata uses one connection, not all of them.
+const queues = new Map();
+async function turn(book) {
+  const before = queues.get(book);
+  let done;
+  const mine = new Promise((r) => { done = r; });
+  queues.set(book, mine);
+  await before;
+  return () => { if (queues.get(book) === mine) queues.delete(book); done(); };
+}
+
+const read = async (c, book) => (await c.query('select data from khatas where book = $1', [book])).rows[0]?.data || fresh(book);
+
+// Opens a khata for one request and runs next() inside it. `res` tells when the request is over.
+export async function open(book, { write = false }, res, next) {
+  if (!usePg) return next();
+  if (!write) return request.run({ book, db: await read({ query: q }, book), tx: null }, next);
+  const leave = await turn(book);
+  const ctx = { book, db: null, tx: null };
+  try {
+    ctx.tx = await begin();
+    await ctx.tx.query(LOCK, [book]);
+    ctx.db = await read(ctx.tx, book); // after the lock: sees the last save of every copy
+  } catch (e) {
+    await ctx.tx?.rollback();
+    leave();
+    throw e;
+  }
+  ctx.leave = leave;
+  // answered without saving (a rejected request), or the phone went away before the save
+  const over = () => { if (ctx.tx) { const t = ctx.tx; ctx.tx = null; t.rollback().then(leave); } };
+  res.on('close', over);
+  if (res.destroyed) over();
+  return request.run(ctx, next);
+}
+
 export async function initStore() {
   if (!usePg) return;
   await connect();
-  const { rows } = await q('select book, data from khatas');
-  for (const r of rows) cache.set(r.book, r.data);
-  if (rows.length) return;
+  if ((await q('select 1 from khatas limit 1')).rows.length) return;
   // First start on Postgres: bring in the khatas from the JSON files, if any.
   const files = [FILE, ...(fs.existsSync(path.join(DATA_DIR, 'khata')) ? fs.readdirSync(path.join(DATA_DIR, 'khata')).filter((f) => /^k_[0-9a-f]{16}\.json$/.test(f)).map((f) => path.join(DATA_DIR, 'khata', f)) : [])];
   let n = 0;
@@ -107,22 +130,29 @@ export async function initStore() {
     if (!fs.existsSync(f)) continue;
     const db = JSON.parse(fs.readFileSync(f, 'utf8'));
     db.book = db.book || (f === FILE ? 'demo' : path.basename(f, '.json'));
-    await save(db);
-    n++;
+    // never over a khata that another copy has already brought in
+    n += (await q('insert into khatas (book, data) values ($1, $2) on conflict (book) do nothing', [db.book, JSON.stringify(db)])).rowCount;
   }
   if (n) console.log(`Moved ${n} khata file(s) into Postgres`);
 }
 
+// A khata nobody has saved yet. The demo is made in memory and written only if someone
+// changes it, so just opening or asking never adds sample data to the database.
+let demo = null; // the same sample for the whole day, not new ids on every look
+function fresh(book) {
+  if (isKhata(book)) return emptyBook(book);
+  const day = todayISO();
+  if (demo?.day !== day) demo = { day, db: seed(day) };
+  return structuredClone(demo.db);
+}
+
 export function load(book = 'demo') {
-  if (cache.has(book)) return cache.get(book);
   if (usePg) {
-    if (isKhata(book)) return emptyBook(book); // written only when something is saved
-    // The demo is made in memory; it is written only if someone changes it,
-    // so just opening or asking never adds sample data to the database.
-    const db = seed();
-    cache.set(book, db);
-    return db;
+    const ctx = request.getStore();
+    if (ctx?.book !== book) throw new Error(`khata ${book} is not open in this request`);
+    return ctx.db;
   }
+  if (cache.has(book)) return cache.get(book);
   let db;
   try {
     db = JSON.parse(fs.readFileSync(fileOf(book), 'utf8'));
@@ -141,28 +171,38 @@ export function load(book = 'demo') {
 let onSaved = () => {};
 export const whenSaved = (fn) => { onSaved = fn; };
 
-export function save(db) {
+export async function save(db) {
   const book = db.book || 'demo';
   db.book = book;
-  cache.set(book, db);
   if (usePg) {
-    // the latest copy is written at the moment the write runs
-    return serial(() => q('insert into khatas (book, data, updated_at) values ($1, $2, now()) on conflict (book) do update set data = excluded.data, updated_at = now()', [book, JSON.stringify(cache.get(book))]))
-      // this write sent the latest copy: Postgres and memory agree again
-      .then((r) => { stale.delete(book); onSaved(book); return r; })
-      // the change is only in memory: read the khata again from Postgres before it is used
-      .catch((e) => { stale.add(book); throw e; });
+    const ctx = request.getStore();
+    const write = async (c) => { await c.query(UPSERT, [book, JSON.stringify(db)]); await announce(c, book); };
+    if (!ctx) await tx(async (c) => { await c.query(LOCK, [book]); await write(c); }); // outside a request
+    else {
+      const t = ctx.tx;
+      if (!t || ctx.book !== book) throw new Error(`khata ${book} is not open for writing`);
+      ctx.tx = null; // from here the save finishes even if the phone goes away
+      try {
+        try { await write(t); } catch (e) { await t.rollback(); throw e; }
+        await t.commit();
+      } finally { ctx.leave(); }
+    }
+    onSaved(book);
+    return;
   }
+  cache.set(book, db);
   const file = fileOf(book);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file + '.tmp', JSON.stringify(db, null, 1));
   fs.renameSync(file + '.tmp', file);
   onSaved(book);
-  return Promise.resolve();
 }
 
-// Does this khata exist (saved at least once)?
-export const exists = (book) => cache.has(book) || (!usePg && fs.existsSync(fileOf(book)));
+// Has this khata been started (at least one worker saved)?
+export async function started(book) {
+  if (usePg) return (await q("select 1 from khatas where book = $1 and jsonb_array_length(data->'workers') > 0", [book])).rows.length > 0;
+  return (cache.has(book) || fs.existsSync(fileOf(book))) && load(book).workers.length > 0;
+}
 
 // Restores the demo khata only.
 export async function reset(today) {
