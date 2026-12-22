@@ -47,4 +47,12 @@ export function changed(book) {
   }, 150));
 }
 
+// Changes may have been missed (the link to the other copies dropped): every screen looks again.
+export const changedAll = () => { for (const book of listeners.keys()) changed(book); };
+
+// The server is stopping: end every stream, so that the screens reconnect to another copy.
+export function closeScreens() {
+  for (const set of listeners.values()) for (const res of set) res.end();
+}
+
 export const openScreens = (book) => listeners.get(book)?.size || 0;

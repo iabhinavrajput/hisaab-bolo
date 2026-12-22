@@ -65,6 +65,15 @@ jobs:
     timeout-minutes: 10
     env:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test # throwaway database, gone when the job ends
+          POSTGRES_DB: test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U test -d test" --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,7 +84,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      # Both kinds of storage, so that neither one's code counts as untested.
+      - run: npm run test:coverage && mv coverage.lcov coverage-files.lcov
       - run: npm run test:coverage
+        env:
+          DATABASE_URL: postgres://test:test@127.0.0.1:5432/test
       # Waits for the quality gate, so a failed gate fails this job.
       - if: env.SONAR_TOKEN != ''
         uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0

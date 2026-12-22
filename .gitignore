@@ -4,4 +4,4 @@ data
 .env
 *.log
 .DS_Store
-coverage.lcov
+coverage*.lcov
