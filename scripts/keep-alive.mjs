@@ -12,6 +12,9 @@ const BASE = (process.env.KEEPALIVE_URL || 'https://hisaab-bolo.onrender.com').r
 const EVERY_MIN = Number(process.env.KEEPALIVE_MINUTES || 10); // Render sleeps after 15 idle minutes
 const URL = `${BASE}/api/health?deep=1`;
 
+// Text from the server goes into the log: keep it on one line, without control characters.
+const clean = (s) => String(s).replace(/[^\x20-\x7E]+/g, ' ').slice(0, 80);
+
 async function ping() {
   const t0 = Date.now();
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -19,11 +22,11 @@ async function ping() {
       // waking a sleeping service can take about a minute
       const res = await fetch(URL, { signal: AbortSignal.timeout(90000) });
       const body = await res.text();
-      const line = `${new Date().toLocaleString('en-IN')}  ${res.status}  ${((Date.now() - t0) / 1000).toFixed(1)}s  ${body.slice(0, 80)}`;
+      const line = `${new Date().toLocaleString('en-IN')}  ${res.status}  ${((Date.now() - t0) / 1000).toFixed(1)}s  ${clean(body)}`;
       if (res.ok) { console.log(line); return true; }
       console.error(line);
     } catch (e) {
-      console.error(`${new Date().toLocaleString('en-IN')}  attempt ${attempt} failed: ${e.message}`);
+      console.error(`${new Date().toLocaleString('en-IN')}  attempt ${attempt} failed: ${clean(e.message)}`);
     }
     await new Promise((r) => setTimeout(r, 10000));
   }

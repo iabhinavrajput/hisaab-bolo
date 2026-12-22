@@ -55,7 +55,7 @@ jobs:
         with:
           node-version: 22 # same as the Dockerfile
           cache: npm
-      - run: npm ci --no-audit --no-fund
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
         env:
           DATABASE_URL: ${{ matrix.database_url }}
@@ -74,7 +74,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci --no-audit --no-fund
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run test:coverage
       # Waits for the quality gate, so a failed gate fails this job.
       - if: env.SONAR_TOKEN != ''

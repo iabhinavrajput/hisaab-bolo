@@ -111,7 +111,7 @@ export async function think(task, input, { timeout = 6000 } = {}) {
   if (!KEY) { const e = new Error('key not set'); e.status = 501; throw e; }
   if (!TASKS[task]) { const e = new Error('unknown task'); e.status = 400; throw e; }
   const body = JSON.stringify(input);
-  const key = crypto.createHash('sha1').update(task + body).digest('hex');
+  const key = crypto.createHash('sha256').update(task + body).digest('hex');
   if (cache.has(key)) return cache.get(key);
   const res = await fetch(`${BASE}/chat/completions`, {
     method: 'POST',
