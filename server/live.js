@@ -55,4 +55,5 @@ export function closeScreens() {
   for (const set of listeners.values()) for (const res of set) res.end();
 }
 
+export const screenCount = () => total;
 export const openScreens = (book) => listeners.get(book)?.size || 0;

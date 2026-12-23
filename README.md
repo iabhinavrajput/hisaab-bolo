@@ -99,7 +99,7 @@ src/lib/readback.js  what the app asks and reads back
 src/lib/brain.js     client side of the AI brain + safety guards on everything it returns
 src/lib/insights.js  totals for the dashboards (who is paid, who is owed, attendance runs)
 src/screens/*.jsx    Today, Summary, Workers, Settle, Messages, Disputes, Worker's phone, Settings
-tests/               parser, API and two-copy tests (npm test)
+tests/               parser, API, two-copy and metrics tests (npm test)
 ```
 
 ## Tests
@@ -108,12 +108,13 @@ tests/               parser, API and two-copy tests (npm test)
 npm test
 ```
 
-There are 80 tests; nine of them start two copies of the app on one Postgres and need `DATABASE_URL`. They cover Devanagari input, number words, "baaki sab aaye", same-name workers, unknown names, corrections, intents, add-worker, worker questions, save/undo, disputes, settlement, and the safety guards on AI output (made-up names, unsaid amounts, a guessed Ramesh).
+There are 86 tests; nine of them start two copies of the app on one Postgres and need `DATABASE_URL`. They cover Devanagari input, number words, "baaki sab aaye", same-name workers, unknown names, corrections, intents, add-worker, worker questions, save/undo, disputes, settlement, and the safety guards on AI output (made-up names, unsaid amounts, a guessed Ramesh).
 
 ## Running more than one copy
 
 With Postgres, several copies of the app can run side by side (Kubernetes replicas).
 
+- **It can be watched.** With `METRICS_PORT` set, the app serves numbers for Prometheus (requests, answer times, errors, open screens, database connections) on that separate port. The public port never shows them, and they hold no names, numbers or khatas.
 - **Nothing is lost.** A request that changes a khata takes that khata's lock in Postgres, reads the latest version, saves, and lets go. Two copies never save over each other.
 - **One answer everywhere.** Logins, wrong-PIN counts and worker links are read from Postgres on every request, so a logout on one copy counts on all.
 - **Realtime across copies.** A save is announced with Postgres `NOTIFY`; every copy tells its own open screens.
