@@ -17,20 +17,20 @@ const seconds = new client.Histogram({
   registers: [register],
 });
 
-new client.Gauge({
+register.registerMetric(new client.Gauge({
   name: 'hisaab_open_screens',
   help: 'Screens connected for realtime changes',
-  registers: [register],
+  registers: [],
   collect() { this.set(screenCount()); },
-});
+}));
 
-new client.Gauge({
+register.registerMetric(new client.Gauge({
   name: 'hisaab_db_connections',
   help: 'Postgres connections of this copy; "waiting" are requests without one',
   labelNames: ['state'],
-  registers: [register],
+  registers: [],
   collect() { for (const [state, n] of Object.entries(poolStats())) this.set({ state }, n); },
-});
+}));
 
 // The pattern a request matched. Unknown addresses share one label: otherwise anyone could fill
 // Prometheus's memory by asking for a million different ones.
