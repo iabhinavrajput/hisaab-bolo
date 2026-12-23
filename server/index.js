@@ -9,6 +9,7 @@ import { llmEnabled, llmParse } from './llm.js';
 import { think, brainEnabled } from './brain.js';
 import { hear, hearEnabled, okWav } from './hear.js';
 import { speech, streamPcm, ttsInfo, warm } from './tts.js';
+import { observe, serveMetrics } from './metrics.js';
 import { signup, login, logout, session, ownerOf, linkFor, link, initAuth } from './auth.js';
 
 // Postgres (if DATABASE_URL is set) is ready before the first request.
@@ -25,6 +26,7 @@ const PORT = Number(process.env.PORT || 3000);
 
 export const app = express();
 app.disable('x-powered-by');
+app.use(observe); // first, so that every answer is counted
 app.use((_req, res, next) => { res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin' }); next(); });
 app.use(express.json({ limit: '200kb' }));
 // Behind Render (or a proxy named in TRUST_PROXY) the client address comes from X-Forwarded-For.
@@ -633,5 +635,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     // no khata is created at start: the demo is made only if someone opens it
     console.log(`Hisaab Bolo running on http://localhost:${PORT}  (AI parser: ${llmEnabled() ? 'on' : 'key not set, using built-in parser'})`);
   });
+  if (process.env.METRICS_PORT) serveMetrics(Number(process.env.METRICS_PORT));
   stopOnSignal(server);
 }

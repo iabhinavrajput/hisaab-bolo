@@ -62,6 +62,7 @@ export async function connect() {
 }
 
 export const q = (text, params) => pool.query(text, params);
+export const poolStats = () => (pool ? { busy: pool.totalCount - pool.idleCount, idle: pool.idleCount, waiting: pool.waitingCount } : {});
 
 // A transaction on its own connection. A connection that failed is thrown away, not reused.
 export async function begin() {
