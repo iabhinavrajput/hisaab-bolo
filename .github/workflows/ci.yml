@@ -114,12 +114,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - id: day
+        run: echo "today=$(date -u +%F)" >> "$GITHUB_OUTPUT"
       - name: Build image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           load: true
           pull: true
+          build-args: OS_UPDATES=${{ steps.day.outputs.today }}
           tags: ${{ env.IMAGE }}
           provenance: false # publish adds a signed SBOM instead
           cache-from: type=gha,scope=${{ matrix.arch }}
@@ -138,10 +141,10 @@ jobs:
             image --scanners vuln --severity HIGH,CRITICAL --no-progress "$IMAGE"
 
       # The gate. --ignore-unfixed: do not block on something nobody can fix yet.
-      - name: Block fixable CRITICAL vulnerabilities
+      - name: Block fixable HIGH and CRITICAL vulnerabilities
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/trivy "$TRIVY" \
-            image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 --no-progress --skip-db-update "$IMAGE"
+            image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress --skip-db-update "$IMAGE"
 
       # publish pushes these exact files, so what was scanned is what is released.
       - name: Save the scanned image and its SBOM

@@ -18,6 +18,10 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean -
 COPY server ./server
 COPY src/lib ./src/lib
 COPY --from=build /app/dist ./dist
+# Alpine often fixes a package before the node image is built again. The pipeline passes the
+# day, so that a cached layer is never older than that.
+ARG OS_UPDATES=none
+RUN echo "Alpine updates: $OS_UPDATES" && apk upgrade --no-cache
 RUN mkdir -p /app/data && chown -R node:node /app
 USER node
 EXPOSE 3000
