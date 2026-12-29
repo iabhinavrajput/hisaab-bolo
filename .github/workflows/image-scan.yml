@@ -1,0 +1,30 @@
+# Scans the images that the environments run, once a day. An image that was clean when it was
+# built can get a new CVE later, and ci.yml only scans when the code changes.
+# A failed run means: release a newer image. GitHub sends an email about it.
+name: image-scan
+on:
+  schedule:
+    - cron: "40 3 * * *" # 9:10 in India
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ENVS: https://raw.githubusercontent.com/${{ github.repository_owner }}/hisaab-bolo-platform/main/envs
+
+jobs:
+  scan:
+    name: scan (${{ matrix.env }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [staging, production]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan the image that ${{ matrix.env }} runs
+        run: scripts/scan-deployed.sh "$ENVS/${{ matrix.env }}.yaml" "ghcr.io/${GITHUB_REPOSITORY,,}"

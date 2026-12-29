@@ -22,6 +22,7 @@ flowchart LR
 | Actions and Trivy are locked to a commit or digest | A tag can be moved to other code. This happened to Trivy's action in March 2026 ([advisory](https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23)). |
 | Signing uses the workflow's identity (keyless) | There is no private key to store or leak. |
 | High and critical issues block, but only when a fix exists | A gate that nobody can pass gets switched off. Issues without a fix are still listed in every run. |
+| The images that staging and production run are scanned every day ([`image-scan.yml`](../.github/workflows/image-scan.yml)) | A clean image can get a new CVE after it was built. The live demo on Render builds its own image and is not covered. |
 | Alpine packages are updated during the build | Alpine often has a fix before the `node` image is built again. The layer is rebuilt at least once a day. |
 | Packages are installed with `--ignore-scripts` | A hijacked npm package usually attacks through its install script. This app needs none of them. |
 | `main` is protected | All five checks must pass before a merge, for the owner too. |
